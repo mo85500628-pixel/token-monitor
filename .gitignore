@@ -1,0 +1,46 @@
+# Runtime state and snapshots
+monitor-state.json
+history.json
+snapshot.json
+usage-ledger.sqlite*
+monitor.log*
+launcher.log*
+launcher-trace.log
+runtime-observations.jsonl*
+stability-observation-*.jsonl
+auto-audit-state.json
+backup-integrity-audit.json
+scan-bundle-*.json*
+scan-transactions/
+backups/
+rebuild-previews/
+.backup-*/
+.ui-backup-*/
+.deploy-backup-*/
+.regression-*/
+.stress-*/
+.soak-*/
+.check-stream-*/
+
+# Runtime temporary files
+*.tmp
+*.busy
+*.request
+*.persistent-state
+*.persistent-history
+*.timing
+*.error
+ledger-input-*.json
+ledger-output-*.json
+
+# Local-only notes and generated reports
+heatmap-notes.json
+
+# PowerShell/editor generated cache
+Microsoft/Windows/PowerShell/ModuleAnalysisCache
+
+# Windows/editor noise
+Thumbs.db
+.DS_Store
+*.user
+*.suo

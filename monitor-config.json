@@ -1,0 +1,187 @@
+{
+  "version": 1,
+  "usdToCny": 7.1,
+  "runtime": {
+    "workerMemoryLimitMB": 1024,
+    "workerMemoryHardLimitMB": 1536,
+    "sourceChangeWatchEnabled": true,
+    "sourceChangeDebounceSeconds": 10,
+    "sourceInventoryReconcileSeconds": 300,
+    "resumeGapSeconds": 60,
+    "stateSaveIntervalSeconds": 60,
+    "stateCompactionEnabled": true,
+    "stateArchivedRetentionDays": 30,
+    "stateCompactionIntervalHours": 24,
+    "autoAuditEnabled": true,
+    "backupIntegrityAuditEnabled": true,
+    "autoAuditIntervalHours": 168,
+    "autoAuditIdleSeconds": 180,
+    "backupRetention": 8,
+    "deploymentBackupRetention": 3,
+    "staleDataWarningSeconds": 90,
+    "rebuildPreviewRetention": 3,
+    "backupMirrorPath": "D:\\TokenMonitorBackups",
+    "pricingHistoryMode": "preserve-first",
+    "anomalyDetection": {
+      "enabled": true,
+      "windowDays": 14,
+      "warnRatio": 2.5,
+      "criticalRatio": 4.0,
+      "burstTokens": 0,
+      "dailyBudgetCny": 0,
+      "notify": true
+    },
+    "routerUsageCacheSeconds": 120,
+    "budgetPolicies": [
+      { "id": "global-daily", "scope": "global", "dailyTokenLimit": 0, "dailyCostLimitCny": 0, "warnFraction": 0.8, "notify": true }
+    ]
+  },
+  "priceEffectiveFrom": "2026-10-31",
+  "sources": [
+    { "id": "kimi-code", "tool": "Kimi Code", "root": "{home}\\.kimi-code\\sessions", "filter": "wire.jsonl", "parser": "kimi-code", "enabled": true, "useProjectIndex": true },
+    { "id": "claude-code", "tool": "Claude Code", "root": "{home}\\.claude\\projects", "filter": "*.jsonl", "parser": "claude-jsonl", "enabled": true, "optional": true, "useProjectIndex": false },
+    { "id": "codex", "tool": "Codex", "root": "{home}\\.codex\\sessions", "filter": "*.jsonl", "parser": "codex-jsonl", "enabled": true, "optional": true, "useProjectIndex": false }
+  ],
+  "primaryGroupId": "kimi",
+  "providerPlugins": [
+    { "id": "kimi", "label": "Kimi", "enabled": true, "groupIds": ["kimi"], "sourceIds": ["kimi-code"], "billingMode": "subscription", "cachePolicy": "track", "pricingVersion": "2026-10-31" },
+    { "id": "gpt", "label": "GPT（devasil）", "enabled": true, "groupIds": ["gpt"], "sourceIds": ["kimi-code", "codex"], "billingMode": "payg", "cachePolicy": "track", "pricingVersion": "2026-10-31" },
+    { "id": "deepseek", "label": "DeepSeek", "enabled": true, "groupIds": ["deepseek"], "sourceIds": ["kimi-code"], "billingMode": "payg", "cachePolicy": "exclude", "pricingVersion": "2026-10-31" }
+  ],
+  "groups": [
+    {
+      "id": "kimi",
+      "label": "Kimi",
+      "plan": "Kimi 会员 199 档",
+      "match": [
+        "kimi-for-coding/",
+        "kimi-code/",
+        "9router/kimi-",
+        "9router/k3",
+        "9router/k2"
+      ],
+      "quotaMonthlyTokens": 300000000,
+      "quotaKind": "subscription",
+      "warnFraction": 0.3333333333,
+      "trackCache": true,
+      "currency": "CNY",
+      "memberFeeCny": 199,
+      "notify": true,
+      "pricing": {
+        "models": [
+          {
+            "match": "k3.1-pro-highspeed",
+            "input": 26.0,
+            "output": 136.0,
+            "cacheRead": 0.1944
+          },
+          {
+            "match": "kimi-for-coding-highspeed",
+            "input": 26.0,
+            "output": 136.0
+          },
+          {
+            "match": "k3.1-pro",
+            "input": 1.9437,
+            "output": 10.1671,
+            "cacheRead": 0.1944
+          },
+          {
+            "match": "k2.7-code-highspeed",
+            "input": 1.9421,
+            "output": 8.0673,
+            "cacheRead": 0.3884
+          },
+          {
+            "match": "k2.7-code",
+            "input": 0.9711,
+            "output": 4.0337,
+            "cacheRead": 0.1942
+          },
+          {
+            "match": "k2.6",
+            "input": 0.9711,
+            "output": 4.0337,
+            "cacheRead": 0.1643
+          },
+          {
+            "match": "k3",
+            "input": 2.9879,
+            "output": 14.9395,
+            "cacheRead": 0.2988
+          }
+        ],
+        "default": null
+      }
+    },
+    {
+      "id": "gpt",
+      "label": "GPT（devasil）",
+      "plan": "GPT 按提供费率估算",
+      "match": ["gpt-6.1-terra", "gpt-", "openai/"],
+      "quotaMonthlyTokens": 0,
+      "quotaKind": "unknown",
+      "trackCache": true,
+      "currency": "USD",
+      "pricing": {
+        "models": [
+          { "match": "gpt-6.1-terra", "input": 1.00, "cacheRead": 0.05, "output": 5.00, "cacheWrite": 1.25 },
+          { "match": "gpt-6-luna", "input": 0.100, "output": 0.500 }
+        ],
+        "default": null
+      }
+    },
+    {
+      "id": "deepseek",
+      "label": "DeepSeek（myapi 按量）",
+      "plan": "DeepSeek 按量计费",
+      "match": [
+        "deepseek"
+      ],
+      "quotaMonthlyTokens": 0,
+      "quotaKind": "payg",
+      "trackCache": false,
+      "currency": "USD",
+      "pricing": {
+        "peakHoursUtc": [
+          [
+            1,
+            4
+          ],
+          [
+            6,
+            10
+          ]
+        ],
+        "weekdaysOnly": true,
+        "peak": {
+          "input": 0.3,
+          "output": 1.2,
+          "cacheRead": 0.006,
+          "cacheWrite": 0.3
+        },
+        "offpeak": {
+          "input": 0.15,
+          "output": 0.6,
+          "cacheRead": 0.003,
+          "cacheWrite": 0.15
+        }
+      }
+    }
+  ],
+  "fallbackGroup": {
+    "id": "unknown",
+    "label": "未分类模型",
+    "plan": "未配置",
+    "quotaMonthlyTokens": 0,
+    "quotaKind": "unknown",
+    "trackCache": false,
+    "currency": "CNY",
+    "pricing": {
+      "models": [],
+      "default": null
+    }
+  },
+  "priceUpdatedAt": "2026-10-31",
+  "pricingVersion": "2026-10-31 基线费率"
+}

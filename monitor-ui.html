@@ -1,0 +1,1520 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Monitor</title>
+<style>
+  :root { --bg:#070b16; --panel:rgba(18,28,52,.72); --border:rgba(88,166,255,.18); --fg:#d8e6ff; --dim:#6b7fa6; --accent:#3aa0ff; --cyan:#37e0ff; --glow:0 0 12px rgba(58,160,255,.35); --chart-to:#1a5fd6; }
+  body[data-theme="classic"] { --bg:#0d1117; --panel:#161b22; --border:#30363d; --fg:#e6edf3; --dim:#8b949e; --accent:#58a6ff; --cyan:#e6edf3; --glow:none; --chart-from:#58a6ff; --chart-to:#1f6feb; }
+  body[data-theme="cyberpunk"] { --bg:#080612; --panel:rgba(16,13,31,.94); --border:rgba(0,245,255,.28); --fg:#e8fbff; --dim:#958cae; --accent:#ff2bd6; --cyan:#00f5ff; --glow:0 0 16px rgba(0,245,255,.22); --chart-from:#00f5ff; --chart-to:#ff2bd6; }
+  body[data-theme="aurora"] { --bg:#061116; --panel:rgba(8,25,31,.91); --border:rgba(81,241,199,.23); --fg:#e5fff8; --dim:#82a99e; --accent:#52efbd; --cyan:#72dfff; --glow:0 0 18px rgba(49,229,188,.20); --chart-from:#48efbd; --chart-to:#668cff; }
+  body[data-theme="crystal"] { --bg:#081523; --panel:rgba(17,39,57,.78); --border:rgba(142,216,244,.30); --fg:#f2fcff; --dim:#91afbf; --accent:#8be4f5; --cyan:#c0f5ff; --glow:0 0 18px rgba(135,226,247,.16); --chart-from:#9de7f2; --chart-to:#6b9dff; }
+  body[data-theme="nebula"] { --bg:#080b1d; --panel:rgba(16,20,46,.92); --border:rgba(144,124,255,.25); --fg:#eef0ff; --dim:#9299c3; --accent:#9b83ff; --cyan:#68e1ff; --glow:0 0 18px rgba(132,110,255,.22); --chart-from:#68e1ff; --chart-to:#b05cff; }
+  body[data-theme="abyss"] { --bg:#041321; --panel:rgba(8,31,48,.90); --border:rgba(75,198,221,.25); --fg:#e6faff; --dim:#83a7b8; --accent:#56d6d6; --cyan:#a1f5e7; --glow:0 0 18px rgba(67,219,213,.18); --chart-from:#43d7cf; --chart-to:#438dff; }
+  body[data-theme="classic"] h1 { background:none; -webkit-text-fill-color:var(--fg); color:var(--fg); text-shadow:none; letter-spacing:0; }
+  body[data-theme="classic"] .card .value { color:var(--fg); }
+  * { box-sizing:border-box; }
+  .qbar > div:not(.qmark), .model-rank-bar span, .rank-bar, .router-provider-track span, .router-model-share i span { max-width:100%; box-sizing:border-box; }
+  .qbar, .model-rank-bar, .rank-track, .router-provider-track, .router-model-share i { overflow:hidden; }
+  body { margin:0; padding:24px; color:var(--fg); font:14px/1.5 "Microsoft YaHei","Segoe UI",sans-serif;
+    background: radial-gradient(1200px 500px at 80% -10%, rgba(55,224,255,.10), transparent 60%),
+                radial-gradient(900px 400px at 10% 110%, rgba(58,160,255,.10), transparent 60%), var(--bg); }
+  body[data-theme="classic"] { background:var(--bg); }
+  body[data-theme="cyberpunk"] { background-color:var(--bg); background-image:radial-gradient(ellipse at 15% 0%,rgba(255,43,214,.18),transparent 38%),radial-gradient(ellipse at 90% 12%,rgba(0,245,255,.13),transparent 34%),linear-gradient(rgba(0,245,255,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(0,245,255,.035) 1px,transparent 1px); background-size:auto,auto,32px 32px,32px 32px; background-attachment:fixed; }
+  body[data-theme="aurora"] { background-color:var(--bg); background-image:radial-gradient(ellipse 52% 44% at 12% 5%,rgba(38,242,184,.22),transparent 72%),radial-gradient(ellipse 48% 40% at 82% 9%,rgba(75,157,255,.20),transparent 70%),radial-gradient(ellipse 58% 44% at 57% 100%,rgba(136,77,255,.16),transparent 72%),linear-gradient(145deg,#061116,#0a1724 56%,#071018); background-attachment:fixed; }
+  body[data-theme="crystal"] { background-color:var(--bg); background-image:linear-gradient(130deg,rgba(185,236,255,.06) 0%,transparent 30%),radial-gradient(ellipse 48% 52% at 5% 0%,rgba(92,199,236,.22),transparent 72%),radial-gradient(ellipse 42% 48% at 95% 16%,rgba(112,139,244,.18),transparent 75%),linear-gradient(155deg,#091524,#102839 58%,#0b1a29); background-attachment:fixed; }
+  body[data-theme="nebula"] { background-color:var(--bg); background-image:radial-gradient(circle at 14% 19%,rgba(255,255,255,.55) 0 1px,transparent 1.5px),radial-gradient(circle at 70% 40%,rgba(104,225,255,.55) 0 1px,transparent 1.5px),radial-gradient(circle at 39% 73%,rgba(255,255,255,.38) 0 1px,transparent 1.5px),radial-gradient(ellipse at 12% 12%,rgba(53,89,204,.24),transparent 45%),radial-gradient(ellipse at 80% 16%,rgba(173,73,255,.22),transparent 42%),radial-gradient(ellipse at 53% 98%,rgba(42,165,218,.12),transparent 50%),linear-gradient(145deg,#080b1d,#0c1026); background-size:91px 91px,127px 127px,73px 73px,auto,auto,auto,auto; background-attachment:fixed; }
+  body[data-theme="abyss"] { background-color:var(--bg); background-image:radial-gradient(ellipse 48% 36% at 20% 0%,rgba(35,184,192,.17),transparent 75%),radial-gradient(ellipse 45% 42% at 100% 38%,rgba(47,117,215,.16),transparent 75%),linear-gradient(120deg,transparent 0 43%,rgba(102,234,226,.045) 43.2%,transparent 43.5%),linear-gradient(155deg,#041321,#082338 62%,#061827); background-attachment:fixed; }
+  body[data-theme="cyberpunk"] h1, body[data-theme="aurora"] h1, body[data-theme="crystal"] h1, body[data-theme="nebula"] h1 { text-shadow:0 0 9px color-mix(in srgb,var(--cyan) 62%,transparent),0 0 22px color-mix(in srgb,var(--accent) 34%,transparent); }
+  body[data-theme="cyberpunk"] .card, body[data-theme="cyberpunk"] .heatmap, body[data-theme="cyberpunk"] details.fold, body[data-theme="aurora"] .card, body[data-theme="aurora"] .heatmap, body[data-theme="aurora"] details.fold, body[data-theme="crystal"] .card, body[data-theme="crystal"] .heatmap, body[data-theme="crystal"] details.fold, body[data-theme="nebula"] .card, body[data-theme="nebula"] .heatmap, body[data-theme="nebula"] details.fold, body[data-theme="abyss"] .card, body[data-theme="abyss"] .heatmap, body[data-theme="abyss"] details.fold { box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 12%,transparent),0 0 18px color-mix(in srgb,var(--cyan) 7%,transparent); }
+  body[data-theme="cyberpunk"] .card .value, body[data-theme="aurora"] .card .value, body[data-theme="crystal"] .card .value, body[data-theme="nebula"] .card .value, body[data-theme="abyss"] .card .value { color:var(--cyan); text-shadow:0 0 10px color-mix(in srgb,var(--cyan) 30%,transparent); }
+  body[data-theme="cyberpunk"] .qfill, body[data-theme="aurora"] .qfill, body[data-theme="crystal"] .qfill, body[data-theme="nebula"] .qfill, body[data-theme="abyss"] .qfill { background:linear-gradient(90deg,var(--chart-from),var(--chart-to)); box-shadow:var(--glow); }
+  body[data-theme="cyberpunk"] .qfill.warn, body[data-theme="aurora"] .qfill.warn, body[data-theme="crystal"] .qfill.warn, body[data-theme="nebula"] .qfill.warn, body[data-theme="abyss"] .qfill.warn { background:linear-gradient(90deg,#ff9d00,#ff2b78); box-shadow:0 0 10px rgba(255,43,120,.35); }
+  body[data-theme="cyberpunk"] .qfill.local, body[data-theme="aurora"] .qfill.local, body[data-theme="crystal"] .qfill.local, body[data-theme="nebula"] .qfill.local, body[data-theme="abyss"] .qfill.local { background:linear-gradient(90deg,#ff9d00,var(--accent)); }
+  body[data-theme="cyberpunk"] .model-rank-card, body[data-theme="cyberpunk"] .session-rank-card, body[data-theme="cyberpunk"] .maintenance-card, body[data-theme="aurora"] .model-rank-card, body[data-theme="aurora"] .session-rank-card, body[data-theme="aurora"] .maintenance-card, body[data-theme="crystal"] .model-rank-card, body[data-theme="crystal"] .session-rank-card, body[data-theme="crystal"] .maintenance-card, body[data-theme="nebula"] .model-rank-card, body[data-theme="nebula"] .session-rank-card, body[data-theme="nebula"] .maintenance-card, body[data-theme="abyss"] .model-rank-card, body[data-theme="abyss"] .session-rank-card, body[data-theme="abyss"] .maintenance-card { background:color-mix(in srgb,var(--panel) 92%,var(--bg)); }
+  body[data-theme="cyberpunk"] .model-rank-bar span, body[data-theme="cyberpunk"] .router-provider-track span, body[data-theme="cyberpunk"] .router-model-share i span, body[data-theme="aurora"] .model-rank-bar span, body[data-theme="aurora"] .router-provider-track span, body[data-theme="aurora"] .router-model-share i span, body[data-theme="crystal"] .model-rank-bar span, body[data-theme="crystal"] .router-provider-track span, body[data-theme="crystal"] .router-model-share i span, body[data-theme="nebula"] .model-rank-bar span, body[data-theme="nebula"] .router-provider-track span, body[data-theme="nebula"] .router-model-share i span, body[data-theme="abyss"] .model-rank-bar span, body[data-theme="abyss"] .router-provider-track span, body[data-theme="abyss"] .router-model-share i span { background:linear-gradient(90deg,var(--chart-from),var(--chart-to)); box-shadow:var(--glow); }
+  body[data-theme="cyberpunk"] .hm-ink.l5, body[data-theme="cyberpunk"] .hm-legend .sw5, body[data-theme="crystal"] .hm-ink.l5, body[data-theme="crystal"] .hm-legend .sw5, body[data-theme="abyss"] .hm-ink.l5, body[data-theme="abyss"] .hm-legend .sw5 { background:var(--accent); box-shadow:var(--glow); }
+  body[data-theme="cyberpunk"] .hm-bar i.peak, body[data-theme="cyberpunk"] .rank-bar.peak, body[data-theme="crystal"] .hm-bar i.peak, body[data-theme="crystal"] .rank-bar.peak, body[data-theme="abyss"] .hm-bar i.peak, body[data-theme="abyss"] .rank-bar.peak { background:linear-gradient(90deg,var(--accent),#ff4664); }
+  body[data-theme="crystal"] .card, body[data-theme="crystal"] .heatmap, body[data-theme="crystal"] details.fold { backdrop-filter:blur(10px) saturate(125%); }
+
+  h1 { font-size:20px; margin:0 0 4px; letter-spacing:2px; background:linear-gradient(90deg,var(--cyan),var(--accent)); -webkit-background-clip:text; background-clip:text; color:transparent; }
+  .sub { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,auto); align-items:start; gap:10px 16px; margin-bottom:18px; color:var(--dim); font-size:12px; }
+  .sub-status { min-width:0; padding:5px 0; line-height:1.5; overflow-wrap:anywhere; }
+  .sub-tools,.sub-primary,.sub-exports { display:flex; align-items:center; flex-wrap:wrap; min-width:0; gap:8px; }
+  .sub-tools { justify-content:flex-end; }
+  .sub-primary,.sub-exports { flex:0 0 auto; }
+  .sub button,.sub select,.sub a.ext { flex:0 0 auto; min-height:30px; white-space:nowrap; word-break:keep-all; line-height:1.25; }
+  .sub button { padding:5px 12px; font-size:12px; border:1px solid var(--border); border-radius:8px; background:var(--panel); color:var(--fg); cursor:pointer; }
+  .sub button:hover { border-color:var(--accent); color:var(--cyan); }
+  .sub select { padding:4px 10px; font-size:12px; border:1px solid var(--border); border-radius:8px; background:var(--panel); color:var(--fg); }
+  .sub a.ext { display:inline-flex; align-items:center; justify-content:center; padding:5px 10px; font-size:12px; color:var(--accent); text-decoration:none; border:1px solid var(--border); border-radius:8px; background:var(--panel); }
+  .sub a.ext:hover { color:var(--cyan); }
+  @media (max-width:1250px) { .sub { grid-template-columns:minmax(0,1fr); } .sub-tools { justify-content:flex-start; } }
+  @media (max-width:600px) { .sub { gap:8px; margin-bottom:14px; } .sub-tools,.sub-exports { gap:6px; } .sub button,.sub select,.sub a.ext { min-height:28px; padding:4px 8px; font-size:11px; } }
+  .hm-banner { margin:0 0 14px; padding:8px 12px; border:1px solid rgba(255,77,109,.35); border-radius:10px; background:rgba(255,77,109,.08); color:#ffb3c0; font-size:12px; display:flex; gap:14px; flex-wrap:wrap; align-items:center; }
+  .hm-banner[hidden] { display:none; }
+  .hm-banner button { padding:3px 10px; font-size:12px; border:1px solid rgba(255,77,109,.45); border-radius:8px; background:rgba(255,77,109,.12); color:#ffd0d8; cursor:pointer; }
+  .grid { display:grid; grid-template-columns:minmax(240px,1fr) minmax(300px,1.35fr) minmax(280px,1.1fr); gap:12px; margin-bottom:16px; align-items:stretch; }
+  .card.overview-group { min-width:0; padding:14px 16px; display:flex; flex-direction:column; gap:10px; }
+  .overview-title { color:var(--dim); font-size:12px; letter-spacing:.3px; }
+  .overview-metrics { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px 16px; }
+  .overview-metric { min-width:0; }
+  .overview-metric .value { font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+  .card.overview-group .value { font-size:23px; line-height:1.2; margin-top:3px; }
+  .card.overview-group .hint { margin-top:3px; }
+  .overview-sub { display:flex; gap:8px 18px; flex-wrap:wrap; margin-top:auto; padding-top:9px; border-top:1px solid var(--border); color:var(--dim); font-size:11px; }
+  .overview-sub b { color:var(--fg); font-weight:600; }
+  .overview-sub span { min-width:0; overflow-wrap:anywhere; }
+  .cost-lines { display:grid; grid-template-columns:repeat(auto-fit,minmax(90px,1fr)); gap:8px 12px; }
+  .cost-line { display:flex; flex-direction:column; gap:2px; min-width:0; color:var(--dim); font-size:11px; }
+  .cost-line span { overflow-wrap:anywhere; }
+  .cost-line b { color:var(--fg); font-size:13px; font-weight:600; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+  .cost-warning { color:var(--dim); font-size:11px; overflow-wrap:anywhere; }
+  @media (max-width:1050px) { .grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .overview-cost { grid-column:1 / -1; } }
+  @media (max-width:800px) { .maintenance-grid { grid-template-columns:minmax(0,1fr); } .maintenance-card.maintenance-wide { grid-column:auto; } .maintenance-tab { flex:0 0 auto; } }
+  @media (max-width:600px) { .grid { grid-template-columns:minmax(0,1fr); } .overview-cost { grid-column:auto; } body { padding:14px; } }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:14px 16px; backdrop-filter:blur(6px); }
+  .card .label { color:var(--dim); font-size:12px; }
+  .card .value { font-size:23px; font-weight:600; margin-top:4px; color:var(--cyan); }
+  .card .hint { color:var(--dim); font-size:11px; margin-top:4px; }
+  h2 { font-size:15px; margin:20px 0 10px; color:var(--accent); letter-spacing:1px; }
+  table { width:100%; border-collapse:collapse; background:var(--panel); border:1px solid var(--border); border-radius:12px; overflow:hidden; }
+  th,td { padding:7px 12px; text-align:right; border-bottom:1px solid rgba(88,166,255,.08); font-variant-numeric:tabular-nums; font-size:13px; }
+  th:first-child,td:first-child { text-align:left; }
+  th { color:var(--dim); font-weight:500; font-size:12px; letter-spacing:1px; }
+  tr:last-child td { border-bottom:none; }
+  tr:hover td { background:rgba(58,160,255,.05); }
+  .mono { font-family:Consolas,monospace; font-size:12px; word-break:break-all; }
+  .model-cache-table { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+  .model-rank-card { min-width:0; padding:11px 12px; border:1px solid var(--border); border-radius:10px; background:rgba(8,15,30,.28); }
+  .model-rank-head { display:flex; align-items:center; gap:8px; min-width:0; }
+  .model-rank-num { flex:none; width:22px; height:22px; display:grid; place-items:center; border-radius:6px; background:rgba(88,166,255,.12); color:var(--accent); font-size:11px; font-weight:700; }
+  .model-rank-name { min-width:0; flex:1; color:var(--fg); font:600 12px/1.35 Consolas,monospace; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .model-rank-rate { flex:none; color:var(--cyan); font-size:12px; font-weight:700; }
+  .model-rank-rate.muted { color:var(--dim); font-weight:500; }
+  .model-rank-bar { height:5px; margin:9px 0 8px; border-radius:99px; background:rgba(88,166,255,.10); overflow:hidden; }
+  .model-rank-bar span { display:block; height:100%; border-radius:inherit; background:linear-gradient(90deg,var(--accent),var(--cyan)); }
+  .model-rank-bar span.muted { width:0 !important; background:var(--dim); }
+  .model-rank-meta { display:flex; justify-content:space-between; gap:8px; color:var(--dim); font-size:11px; }
+  .model-rank-meta b { color:var(--fg); font-weight:600; font-variant-numeric:tabular-nums; }
+  .model-rank-detail { margin-top:6px; color:var(--dim); font-size:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .session-rank-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+  .session-rank-card { min-width:0; padding:12px; border:1px solid var(--border); border-radius:10px; background:rgba(8,15,30,.28); cursor:pointer; transition:border-color .12s, background .12s, transform .12s; }
+  .session-rank-card:hover { border-color:var(--accent); background:rgba(58,160,255,.07); transform:translateY(-1px); }
+  .session-rank-head { display:flex; align-items:flex-start; gap:8px; min-width:0; }
+  .session-rank-num { flex:none; width:23px; height:23px; display:grid; place-items:center; border-radius:6px; background:rgba(88,166,255,.12); color:var(--accent); font-size:11px; font-weight:700; }
+  .session-rank-title { min-width:0; flex:1; color:var(--fg); font-size:12px; line-height:1.45; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .session-rank-project { display:inline-block; max-width:100%; margin:9px 0 8px 31px; padding:2px 7px; border-radius:5px; color:var(--cyan); background:rgba(55,224,255,.08); font:10px Consolas,monospace; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .session-rank-meta { display:flex; justify-content:space-between; gap:8px; color:var(--dim); font-size:11px; }
+  .session-rank-meta b { color:var(--fg); font-weight:650; font-variant-numeric:tabular-nums; }
+  .session-rank-detail { margin-top:7px; color:var(--dim); font-size:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  @media (max-width:1000px) { .model-cache-table { grid-template-columns:repeat(2,minmax(0,1fr)); } .session-rank-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+  @media (max-width:600px) { .model-cache-table,.session-rank-grid { grid-template-columns:minmax(0,1fr); } }
+  .heatmap { --hm-hit:24px; --hm-visual:18px; --hm-gap:5px; --hm-row:36px; --hm-label:170px; background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:14px; }
+  .hm-head { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
+  .hm-tabs { display:flex; gap:6px; flex-wrap:wrap; }
+  .hm-tabs button { padding:4px 12px; font-size:12px; border:1px solid var(--border); border-radius:8px; background:transparent; color:var(--dim); cursor:pointer; }
+  .hm-tabs button.on { color:var(--cyan); border-color:var(--accent); background:rgba(58,160,255,.08); }
+  .hm-right { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .hm-stats { display:flex; gap:14px; flex-wrap:wrap; color:var(--dim); font-size:12px; }
+  .hm-stats b { color:var(--fg); font-weight:600; }
+  .hm-latest { padding:4px 10px; font-size:12px; border:1px solid var(--accent); border-radius:8px; background:rgba(58,160,255,.10); color:var(--cyan); cursor:pointer; }
+  .hm-latest[hidden] { display:none; }
+  .hm-body { overflow-x:auto; scrollbar-gutter:stable; padding-bottom:2px; }
+  .hm-grid { display:grid; gap:var(--hm-gap); justify-content:start; }
+  .hm-days { grid-auto-flow:column; grid-template-rows:repeat(7,var(--hm-hit)); }
+  .hm-hours { grid-template-columns:repeat(24,var(--hm-hit)); grid-template-rows:repeat(7,var(--hm-hit)); }
+  .hm-daywrap, .hm-hourwrap { display:flex; gap:8px; align-items:flex-start; }
+  .hm-weekdays { display:grid; grid-template-rows:repeat(7,var(--hm-hit)); gap:var(--hm-gap); color:var(--dim); font-size:10px; padding-top:calc(18px + var(--hm-gap)); flex:none; }
+  .hm-hourwrap .hm-weekdays { padding-top:0; }
+  .hm-weekdays span { width:var(--hm-hit); line-height:var(--hm-hit); text-align:center; }
+  .hm-daymain { display:flex; flex-direction:column; gap:var(--hm-gap); min-width:0; }
+  .hm-months { display:grid; gap:var(--hm-gap); height:18px; color:var(--dim); font-size:10px; line-height:18px; }
+  .hm-months span { white-space:nowrap; overflow:visible; }
+  .hm-hourlabels { display:grid; gap:var(--hm-gap); margin-top:var(--hm-gap); color:var(--dim); font-size:10px; }
+  .hm-cell { width:var(--hm-hit); height:var(--hm-hit); border:0; padding:0; background:transparent; display:grid; place-items:center; position:relative; cursor:pointer; }
+  .hm-ink { display:block; width:var(--hm-visual); height:var(--hm-visual); border-radius:4px; background:var(--accent); opacity:.10; transition:transform .08s ease, opacity .12s ease; }
+  .hm-cell:hover .hm-ink { transform:scale(1.12); }
+  .hm-ink.l1 { opacity:.28; }
+  .hm-ink.l2 { opacity:.48; }
+  .hm-ink.l3 { opacity:.70; }
+  .hm-ink.l4 { opacity:1; }
+  .hm-ink.l5 { background:#ff4d6d; opacity:1; box-shadow:0 0 6px rgba(255,77,109,.55); }
+  .hm-cell.off { pointer-events:none; }
+  .hm-cell.off .hm-ink { visibility:hidden; }
+  .hm-cell.has-note::after { content:''; position:absolute; top:2px; right:2px; width:4px; height:4px; border-radius:50%; background:#ffd166; }
+  .hm-matrix-wrap { overflow-x:auto; scrollbar-gutter:stable; }
+  .hm-matrix { display:grid; gap:var(--hm-gap); align-items:center; }
+  .hm-rowlabel { position:sticky; left:0; z-index:1; background:var(--panel); height:var(--hm-row); display:flex; align-items:center; font-size:12px; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding-right:10px; }
+  .hm-matrix .hm-ink { width:calc(var(--hm-visual) - 2px); height:calc(var(--hm-row) - 14px); border-radius:3px; }
+  .hm-split { display:grid; grid-template-columns:max-content minmax(320px,1fr); gap:10px 24px; align-items:start; }
+  .hm-side { min-width:0; display:flex; flex-direction:column; gap:6px; padding-top:2px; }
+  @media (max-width: 1050px) { .hm-split { grid-template-columns:minmax(0,1fr); } }
+  .hm-side h3 { margin:0; font-size:12px; font-weight:600; letter-spacing:.5px; color:var(--dim); }
+  .hm-bars { display:grid; align-items:end; column-gap:clamp(1px,.55vw,6px); width:100%; min-width:0; max-width:100%; height:170px; overflow:hidden; }
+  .hm-cell.hm-bar { min-width:0; min-height:0; width:auto; max-width:100%; height:100%; display:flex; align-items:flex-end; justify-content:center; }
+  .hm-bar i { position:relative; display:block; width:min(30px, 72%); min-height:2px; max-height:92%; border-radius:5px 5px 2px 2px; background:var(--accent); transition:transform .08s ease, opacity .12s ease; opacity:.9; }
+  .hm-bar:hover i { transform:scaleX(1.12); opacity:1; }
+  .hm-bar i.peak { background:linear-gradient(180deg,#ff4d6d,#ff9a3c); box-shadow:0 0 8px rgba(255,77,109,.45); }
+  .hm-bar i.over-ref:not(.peak) { background:linear-gradient(180deg,#ffb454,#f0883e); }
+  .hm-bar i.over-ref::before { content:'▲'; position:absolute; top:-12px; left:50%; transform:translateX(-50%); color:#ff7b72; font-size:8px; line-height:9px; }
+  .hm-barlabels { display:grid; column-gap:clamp(1px,.55vw,6px); width:100%; min-width:0; max-width:100%; overflow:hidden; }
+  .hm-barlabels span { min-width:0; text-align:center; font-size:10px; color:var(--dim); overflow:hidden; white-space:nowrap; }
+  .hm-hour-note { font-size:11px; color:var(--dim); }
+  .hm-cards { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; width:100%; }
+  .hm-card { background:rgba(58,160,255,.06); border:1px solid var(--border); border-radius:10px; padding:10px 14px; }
+  .hm-card .k { display:block; font-size:11px; color:var(--dim); margin-bottom:4px; }
+  .hm-card .v { font-size:17px; font-weight:600; color:var(--fg); }
+  .hm-card .v small { font-size:11px; font-weight:400; color:var(--dim); }
+  .hm-rank { display:flex; flex-direction:column; gap:6px; }
+  .rank-row { display:grid; grid-template-columns:28px 220px 1fr 190px; gap:10px; align-items:center; width:100%; min-height:40px; padding:6px 10px; border:0; border-radius:8px; background:transparent; color:var(--fg); cursor:pointer; text-align:left; }
+  .rank-row:hover { background:rgba(58,160,255,.06); }
+  .rank-row.rest { cursor:default; opacity:.7; }
+  .rank-idx { color:var(--dim); font-size:11px; text-align:right; }
+  .rank-name { font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .rank-track { height:14px; background:rgba(127,127,127,.10); border-radius:7px; overflow:hidden; }
+  .rank-bar { display:block; height:100%; border-radius:7px; background:linear-gradient(90deg,var(--accent),var(--cyan)); }
+  .rank-bar.peak { background:linear-gradient(90deg,#ff4d6d,#ff9a3c); box-shadow:0 0 8px rgba(255,77,109,.35); }
+  .rank-val { display:flex; align-items:baseline; justify-content:flex-end; gap:8px; font-size:12px; color:var(--dim); }
+  .rank-val b { color:var(--fg); font-size:13px; }
+  .rank-val em { font-style:normal; }
+  .rank-head { display:grid; grid-template-columns:28px 220px 1fr 190px; gap:10px; align-items:center; padding:2px 10px 6px; color:var(--dim); font-size:11px; border-bottom:1px solid rgba(127,127,127,.12); margin-bottom:2px; }
+  .rank-head .rh-val { display:flex; justify-content:flex-end; gap:8px; }
+  .rank-head .rh-cost { cursor:help; }
+  @media (max-width: 780px) {
+    .rank-row, .rank-head { grid-template-columns:24px 140px 1fr 120px; }
+    .rank-val span { display:none; }
+    .rank-head .rh-cost { display:none; }
+  }
+  .hm-detail tfoot td { font-weight:600; color:var(--fg); border-top:1px solid var(--border); }
+  details.fold { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:10px 14px; margin:14px 0; }
+  details.fold summary { cursor:pointer; color:var(--accent); font-size:14px; font-weight:600; letter-spacing:.5px; }
+  details.fold[open] summary { margin-bottom:10px; }
+  .router-summary-tag { display:inline-block; margin-left:6px; padding:2px 7px; border:1px solid var(--border); border-radius:999px; color:var(--dim); background:rgba(58,160,255,.05); font-size:10px; font-weight:500; letter-spacing:0; vertical-align:1px; }
+  .router-shell { padding:2px 0 1px; }
+  .router-head { display:flex; align-items:flex-start; justify-content:space-between; gap:14px; margin:2px 0 12px; }
+  .router-kicker { color:var(--dim); font-size:11px; line-height:1.6; }
+  .router-range { margin-top:3px; color:var(--dim); font-size:11px; }
+  .router-badges { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px; }
+  .router-badge { padding:3px 8px; border:1px solid var(--border); border-radius:999px; color:var(--dim); background:rgba(58,160,255,.05); font-size:11px; white-space:nowrap; }
+  .router-summary-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin-bottom:14px; }
+  .router-metric { min-width:0; padding:11px 13px; border:1px solid var(--border); border-radius:10px; background:rgba(8,15,30,.28); }
+  .router-metric .label { color:var(--dim); font-size:11px; }
+  .router-metric .value { margin-top:3px; color:var(--fg); font-size:21px; line-height:1.25; font-weight:650; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+  .router-metric .hint { margin-top:4px; color:var(--dim); font-size:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .router-section { margin-top:13px; padding-top:11px; border-top:1px solid var(--border); }
+  .router-section-head { display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin-bottom:8px; }
+  .router-section-head b { color:var(--fg); font-size:13px; font-weight:650; }
+  .router-section-head span { color:var(--dim); font-size:11px; }
+  .router-provider-head,.router-provider-row { display:grid; grid-template-columns:minmax(135px,1fr) minmax(180px,2fr) 78px 90px 100px; gap:10px; align-items:center; }
+  .router-provider-head { padding:0 9px 6px; color:var(--dim); font-size:11px; border-bottom:1px solid rgba(127,127,127,.12); }
+  .router-provider-row { min-height:45px; padding:8px 9px; border-bottom:1px solid rgba(88,166,255,.08); }
+  .router-provider-row:last-child { border-bottom:0; }
+  .router-provider-row:hover { background:rgba(58,160,255,.05); border-radius:7px; }
+  .router-provider-name { min-width:0; color:var(--fg); font:600 12px/1.35 Consolas,monospace; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .router-provider-name small { display:block; margin-top:2px; color:var(--dim); font:11px/1.3 "Microsoft YaHei","Segoe UI",sans-serif; }
+  .router-provider-track-wrap { min-width:0; }
+  .router-provider-track { height:8px; overflow:hidden; border-radius:99px; background:rgba(88,166,255,.10); }
+  .router-provider-track span { display:block; height:100%; min-width:2px; border-radius:inherit; background:linear-gradient(90deg,var(--accent),var(--cyan)); }
+  .router-provider-share,.router-provider-value { color:var(--fg); font-size:12px; text-align:right; font-variant-numeric:tabular-nums; }
+  .router-provider-share small { display:block; color:var(--dim); font-size:10px; }
+  .router-provider-value { color:var(--cyan); font-weight:600; }
+  .router-model-table { table-layout:fixed; }
+  .router-model-table th,.router-model-table td { padding:8px 10px; }
+  .router-model-table th:nth-child(1),.router-model-table td:nth-child(1) { width:30%; }
+  .router-model-table th:nth-child(2),.router-model-table td:nth-child(2) { width:22%; }
+  .router-model-table th:nth-child(3),.router-model-table td:nth-child(3) { width:10%; }
+  .router-model-table th:nth-child(4),.router-model-table td:nth-child(4) { width:13%; }
+  .router-model-table th:nth-child(5),.router-model-table td:nth-child(5) { width:10%; }
+  .router-model-table th:nth-child(6),.router-model-table td:nth-child(6) { width:15%; }
+  .router-model-name { color:var(--fg); font:600 12px/1.35 Consolas,monospace; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .router-model-provider { margin-top:2px; color:var(--dim); font-size:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .router-model-share { display:flex; align-items:center; gap:7px; min-width:0; }
+  .router-model-share i { display:block; flex:1; min-width:26px; height:7px; border-radius:99px; background:rgba(88,166,255,.10); overflow:hidden; }
+  .router-model-share i span { display:block; height:100%; min-width:2px; border-radius:inherit; background:linear-gradient(90deg,var(--accent),var(--cyan)); }
+  .router-model-share small { flex:none; color:var(--dim); font-size:10px; font-variant-numeric:tabular-nums; }
+  .router-cost { white-space:nowrap; }
+  .router-cost-value { display:inline-block; color:var(--fg); font-variant-numeric:tabular-nums; }
+  .router-cost-status { display:block; margin-top:2px; color:var(--dim); font-size:10px; }
+  .router-cost-status.pending { color:#f0ad4e; }
+  .router-footnote { margin-top:10px; padding:8px 10px; border:1px solid var(--border); border-radius:8px; color:var(--dim); font-size:11px; line-height:1.6; }
+  .router-empty { padding:12px; border:1px solid var(--border); border-radius:9px; color:var(--dim); background:rgba(8,15,30,.22); font-size:12px; }
+  @media (max-width:900px) { .router-summary-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .router-provider-head,.router-provider-row { grid-template-columns:minmax(125px,1fr) minmax(120px,1.4fr) 72px 82px 90px; } }
+  @media (max-width:620px) { .router-head { flex-direction:column; } .router-badges { justify-content:flex-start; } .router-summary-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .router-provider-head { display:none; } .router-provider-row { grid-template-columns:minmax(120px,1fr) 78px 82px; gap:8px; } .router-provider-track-wrap { grid-column:1 / -1; grid-row:2; } .router-provider-share { grid-column:2; grid-row:1; } .router-provider-value { grid-column:3; grid-row:1; } .router-model-table { min-width:650px; } .router-model-table-wrap { overflow-x:auto; } }
+  .hm-foot { display:flex; align-items:center; gap:14px; margin-top:12px; color:var(--dim); font-size:11px; flex-wrap:wrap; }
+  .hm-hint { color:var(--dim); }
+  .hm-legend { display:flex; align-items:center; gap:4px; margin-left:auto; }
+  .hm-legend .sw { width:12px; height:12px; border-radius:3px; background:var(--accent); opacity:.10; display:inline-block; }
+  .hm-legend .sw1 { opacity:.28; } .hm-legend .sw2 { opacity:.48; } .hm-legend .sw3 { opacity:.70; } .hm-legend .sw4 { opacity:1; }
+  .hm-legend .sw5 { background:#ff4d6d; opacity:1; box-shadow:0 0 5px rgba(255,77,109,.55); }
+  .hm-streak { color:var(--dim); font-size:12px; }
+  .hm-empty { color:var(--dim); font-size:12px; padding:10px 0; }
+  .hm-tip { position:fixed; z-index:60; display:none; pointer-events:none; max-width:320px; background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:12px; line-height:1.65; color:var(--fg); box-shadow:0 6px 20px rgba(0,0,0,.35); backdrop-filter:blur(6px); }
+  .hm-tip b { color:var(--cyan); }
+  .hm-tip .full { color:var(--dim); word-break:break-all; }
+  .hm-detail { display:none; margin-top:14px; border-top:1px solid var(--border); padding-top:12px; }
+  .hm-detail.open { display:block; }
+  .hm-detail header { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  .hm-detail header b { color:var(--cyan); font-size:13px; }
+  .hm-detail header button { padding:4px 10px; font-size:12px; border:1px solid var(--border); border-radius:8px; background:var(--panel); color:var(--fg); cursor:pointer; }
+  .hm-detail .sum { color:var(--dim); font-size:12px; margin:8px 0; }
+  .hm-detail .sum b { color:var(--fg); }
+  .hm-detail table { margin-top:6px; }
+  .hm-note { display:flex; gap:8px; align-items:center; margin:10px 0; flex-wrap:wrap; }
+  .hm-note input { flex:1; min-width:220px; padding:6px 10px; font-size:12px; border:1px solid var(--border); border-radius:8px; background:var(--panel); color:var(--fg); }
+  .hm-note button { padding:5px 12px; border:1px solid var(--border); border-radius:8px; background:var(--panel); color:var(--fg); cursor:pointer; }
+  .hm-note button:hover { border-color:var(--accent); color:var(--cyan); }
+  .hm-note span { color:var(--dim); font-size:12px; }
+  .quota { margin-bottom:14px; }
+  .qbar { height:16px; background:var(--panel); border:1px solid var(--border); border-radius:8px; overflow:hidden; position:relative; margin-top:8px; }
+  .qfill { height:100%; background:linear-gradient(90deg,#18a04a,#4ade80); border-radius:8px; }
+  .qfill.warn { background:linear-gradient(90deg,#e5484d,#ff7b72); }
+  .qmark { position:absolute; top:-3px; bottom:-3px; width:2px; background:#f0883e; }
+  .qfill.local { position:absolute; left:0; top:0; background:linear-gradient(90deg,#ff7a18,#ffb86b); box-shadow:0 0 6px rgba(255,122,24,.5); }
+  .qfill.deep { background:linear-gradient(90deg,#1d4ed8,#60a5fa); }
+  .prov { margin-top:12px; padding-top:10px; border-top:1px solid var(--border); }
+  .prov .label b { color:var(--fg); font-weight:600; }
+  .qmeta { display:flex; justify-content:space-between; color:var(--dim); font-size:12px; margin-top:6px; }
+  .local-split { display:block; margin:3px 0 0 8px; color:var(--dim); font-size:11px; }
+  .qalert { color:#ff7b72; font-weight:600; }
+  dialog { border:1px solid var(--border); border-radius:14px; padding:18px 22px; max-width:760px; width:94%; max-height:80vh; background:var(--panel); color:var(--fg); box-shadow:var(--glow); }
+  dialog[open] { display:flex; flex-direction:column; }
+  dialog::backdrop { background:rgba(2,5,12,.6); }
+  dialog h3 { margin:0 0 10px; font-size:14px; color:var(--accent); word-break:break-all; }
+  dialog .body { overflow:auto; flex:1; min-height:60px; }
+  dialog button { padding:5px 16px; border:1px solid var(--border); border-radius:8px; background:var(--panel); color:var(--fg); cursor:pointer; }
+  .dlg-row { display:flex; justify-content:flex-end; margin-top:12px; }
+  .session-detail-summary { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px; padding:8px 10px; border:1px solid var(--border); border-radius:8px; color:var(--dim); font-size:12px; }
+  .session-detail-summary b { color:var(--fg); }
+  .session-detail-more { margin-left:auto; padding:4px 9px; border:1px solid var(--border); border-radius:7px; background:var(--panel); color:var(--accent); cursor:pointer; font-size:12px; }
+  .session-detail-more:hover { border-color:var(--accent); color:var(--cyan); }
+  tr.sess { cursor:pointer; }
+  tr.sess:hover td { background:rgba(88,166,255,.12); }
+  .session-timeline { display:flex; align-items:flex-end; gap:3px; height:72px; margin:10px 0; padding:8px 6px; border:1px solid var(--border); border-radius:8px; background:rgba(58,160,255,.04); }
+  .session-timeline i { flex:1 1 0; min-width:3px; max-width:18px; height:var(--h); border-radius:3px 3px 1px 1px; background:linear-gradient(180deg,var(--accent),var(--cyan)); opacity:.82; }
+  .session-timeline i:hover { opacity:1; background:linear-gradient(180deg,#ff4d6d,#ff9a3c); }
+  .source-health { margin:8px 0; padding:8px 10px; border:1px solid var(--border); border-radius:8px; color:var(--dim); font-size:11px; }
+  .source-health-row { margin-top:4px; overflow-wrap:anywhere; }
+  .source-health-row b { color:var(--fg); font-weight:600; }
+  .maintenance-tabs { display:flex; gap:6px; padding:3px; margin:4px 0 12px; border:1px solid var(--border); border-radius:10px; background:rgba(8,15,30,.32); overflow-x:auto; }
+  .maintenance-tab { flex:1 0 auto; border:0; border-radius:7px; padding:7px 12px; color:var(--dim); background:transparent; cursor:pointer; font-size:12px; white-space:nowrap; }
+  .maintenance-tab:hover { color:var(--fg); background:rgba(88,166,255,.08); }
+  .maintenance-tab.active { color:var(--fg); background:var(--panel); box-shadow:0 0 0 1px var(--border), 0 4px 12px rgba(0,0,0,.16); }
+  .maintenance-tabpanels { min-height:110px; }
+  .maintenance-tabpanel[hidden] { display:none; }
+  .maintenance-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+  .maintenance-card { min-width:0; padding:12px 13px; border:1px solid var(--border); border-radius:10px; background:rgba(8,15,30,.28); }
+  .maintenance-card.maintenance-wide { grid-column:1 / -1; }
+  .maintenance-card-head { display:flex; align-items:center; justify-content:space-between; gap:10px; min-height:28px; }
+  .maintenance-card-head b,.maintenance-card-title { color:var(--fg); font-size:13px; font-weight:650; }
+  .maintenance-card-head button { flex:none; padding:4px 10px; border:1px solid var(--border); border-radius:7px; background:var(--panel); color:var(--fg); cursor:pointer; font-size:12px; }
+  .maintenance-card-head button:hover { border-color:var(--accent); color:var(--cyan); }
+  .maintenance-card-head button:disabled { opacity:.45; cursor:not-allowed; }
+  .maintenance-kicker { display:block; margin-top:2px; color:var(--dim); font-size:11px; font-weight:400; }
+  .maintenance-card-body { margin-top:9px; color:var(--dim); font-size:12px; line-height:1.55; overflow-wrap:anywhere; }
+  .maintenance-statline { margin-top:8px; color:var(--dim); font-size:11px; line-height:1.5; }
+  .maintenance-statline.performance-slow { color:#f0ad4e; }
+  .cost-coverage { margin-top:5px; color:var(--dim); font-size:11px; line-height:1.5; }
+  .cost-coverage b { color:var(--cyan); font-weight:650; }
+  .cost-coverage.partial b { color:#f0ad4e; }
+  .maintenance-kv { display:grid; grid-template-columns:1fr auto; gap:6px 14px; margin-top:9px; color:var(--dim); font-size:12px; }
+  .maintenance-kv b { color:var(--fg); font-weight:600; font-variant-numeric:tabular-nums; }
+  .maintenance-copy { margin:7px 0 0; color:var(--dim); font-size:12px; line-height:1.65; overflow-wrap:anywhere; }
+  .quality-score { display:flex; align-items:baseline; gap:8px; margin-top:4px; }
+  .quality-score b { font-size:24px; color:var(--cyan); font-variant-numeric:tabular-nums; }
+  .quality-score.warning b { color:#f0ad4e; }
+  .quality-score.critical b { color:#ff7b72; }
+  .quality-checks { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px 12px; margin-top:10px; }
+  .quality-check { display:flex; justify-content:space-between; gap:8px; color:var(--dim); font-size:11px; border-bottom:1px solid rgba(88,166,255,.08); padding-bottom:4px; }
+  .quality-check b { color:var(--fg); font-weight:600; }
+  .quality-check.pass b { color:#4ade80; }
+  .quality-check.warn b { color:#f0ad4e; }
+  .quality-check.fail b { color:#ff7b72; }
+  .quality-list { margin-top:8px; color:var(--dim); font-size:11px; line-height:1.6; overflow-wrap:anywhere; }
+  .simulator-controls { display:grid; grid-template-columns:repeat(4,minmax(90px,1fr)); gap:8px; margin-top:8px; }
+  .simulator-controls label { color:var(--dim); font-size:11px; }
+  .simulator-controls input { display:block; width:100%; margin-top:4px; padding:5px 7px; border:1px solid var(--border); border-radius:7px; background:var(--panel); color:var(--fg); }
+  .simulator-result { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin-top:10px; }
+  .simulator-result div { padding:8px 9px; border:1px solid var(--border); border-radius:8px; background:rgba(58,160,255,.05); }
+  .simulator-result span { display:block; color:var(--dim); font-size:10px; }
+  .simulator-result b { display:block; margin-top:2px; color:var(--fg); font-size:15px; }
+  .simulator-breakdown { display:flex; flex-wrap:wrap; gap:6px 14px; margin-top:8px; color:var(--dim); font-size:11px; }
+  .analysis-controls { display:flex; flex-wrap:wrap; gap:8px; align-items:end; margin-top:8px; }
+  .analysis-controls label { color:var(--dim); font-size:11px; }
+  .analysis-controls select,.analysis-controls input { display:block; margin-top:4px; min-width:120px; padding:5px 7px; border:1px solid var(--border); border-radius:7px; background:var(--panel); color:var(--fg); }
+  .analysis-controls input { min-width:180px; }
+  .analysis-summary { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px; margin-top:12px; }
+  .analysis-metric { min-width:0; padding:10px 11px; border:1px solid var(--border); border-radius:9px; background:rgba(58,160,255,.045); }
+  .analysis-metric span { display:block; color:var(--dim); font-size:10px; }
+  .analysis-metric b { display:block; margin-top:3px; color:var(--fg); font-size:17px; line-height:1.25; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+  .analysis-metric small { display:block; margin-top:3px; color:var(--dim); font-size:10px; overflow-wrap:anywhere; }
+  .analysis-layout { display:grid; grid-template-columns:minmax(0,1.35fr) minmax(300px,.85fr); gap:10px; margin-top:12px; align-items:start; }
+  .analysis-pane { min-width:0; padding:10px; border:1px solid var(--border); border-radius:9px; background:rgba(8,15,30,.18); }
+  .analysis-pane-title { display:flex; align-items:baseline; justify-content:space-between; gap:10px; margin-bottom:7px; color:var(--fg); font-size:12px; font-weight:600; }
+  .analysis-pane-title span { color:var(--dim); font-size:10px; font-weight:400; }
+  .analysis-trend { display:grid; grid-template-columns:repeat(30,minmax(3px,1fr)); gap:3px; height:112px; align-items:end; padding:8px 2px 0; border-bottom:1px solid var(--border); }
+  .analysis-trend-bar { min-width:0; height:100%; display:flex; align-items:flex-end; }
+  .analysis-trend-bar i { display:block; width:100%; min-height:2px; border-radius:3px 3px 0 0; background:linear-gradient(180deg,var(--cyan),var(--accent)); opacity:.82; }
+  .analysis-trend-bar:hover i { opacity:1; box-shadow:var(--glow); }
+  .analysis-trend-labels { display:grid; grid-template-columns:repeat(6,1fr); gap:4px; margin-top:5px; color:var(--dim); font-size:9px; }
+  .analysis-trend-labels span:nth-child(n+2) { text-align:center; }
+  .analysis-trend-labels span:last-child { text-align:right; }
+  .analysis-result { margin-top:10px; }
+  .analysis-table { width:100%; border-collapse:collapse; }
+  .analysis-table th,.analysis-table td { padding:7px 8px; border-bottom:1px solid rgba(88,166,255,.08); font-size:12px; text-align:right; }
+  .analysis-table th:first-child,.analysis-table td:first-child { text-align:left; }
+  .analysis-table tbody tr { cursor:pointer; }
+  .analysis-table tbody tr:hover td,.analysis-table tbody tr.selected td { background:rgba(58,160,255,.08); }
+  .analysis-table button { border:0; background:transparent; color:var(--fg); cursor:pointer; text-align:left; max-width:250px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .analysis-table button:hover { color:var(--cyan); }
+  .analysis-share { min-width:90px; }
+  .analysis-share-track { height:5px; margin-top:4px; border-radius:99px; background:rgba(88,166,255,.10); overflow:hidden; }
+  .analysis-share-track i { display:block; height:100%; border-radius:inherit; background:linear-gradient(90deg,var(--accent),var(--cyan)); }
+  .analysis-detail { min-height:150px; margin-top:0; padding:10px; border:1px solid var(--border); border-radius:8px; color:var(--dim); font-size:11px; line-height:1.6; }
+  .analysis-detail b { color:var(--fg); }
+  .analysis-detail-head { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; padding-bottom:8px; border-bottom:1px solid var(--border); }
+  .analysis-detail-title { min-width:0; color:var(--fg); font-size:13px; font-weight:650; overflow-wrap:anywhere; }
+  .analysis-detail-title small { display:block; margin-top:2px; color:var(--dim); font-size:10px; font-weight:400; }
+  .analysis-detail-stats { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; margin:9px 0; }
+  .analysis-detail-stat { padding:6px 7px; border-radius:7px; background:rgba(58,160,255,.05); }
+  .analysis-detail-stat span { display:block; color:var(--dim); font-size:10px; }
+  .analysis-detail-stat b { display:block; margin-top:2px; font-size:12px; font-variant-numeric:tabular-nums; }
+  .analysis-detail-columns { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+  .analysis-detail-list { margin-top:4px; padding-left:15px; color:var(--dim); }
+  .analysis-detail-list li { margin:2px 0; overflow-wrap:anywhere; }
+  .analysis-empty { color:var(--dim); padding:14px 4px; }
+  @media (max-width:900px) { .analysis-summary { grid-template-columns:repeat(3,minmax(0,1fr)); } .analysis-layout { grid-template-columns:minmax(0,1fr); } }
+  @media (max-width:700px) { .quality-checks,.simulator-controls,.simulator-result { grid-template-columns:minmax(0,1fr); } .analysis-summary { grid-template-columns:repeat(2,minmax(0,1fr)); } .analysis-table th:nth-child(n+4),.analysis-table td:nth-child(n+4) { display:none; } .analysis-detail-columns { grid-template-columns:minmax(0,1fr); } }
+  .maintenance-source-health { margin:9px 0 0; background:transparent; }
+  .backup-admin { margin-top:14px; padding-top:12px; border-top:1px solid var(--border); }
+  .notification-prefs { display:flex; flex-wrap:wrap; gap:6px 12px; margin-top:7px; color:var(--dim); font-size:11px; }
+  .notification-prefs label { cursor:pointer; }
+  .notification-prefs input { accent-color:var(--accent); vertical-align:middle; }
+  .backup-head,.backup-item { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+  .backup-head button,.backup-item button,.backup-preview button { padding:5px 10px; border:1px solid var(--border); border-radius:8px; background:var(--panel); color:var(--fg); cursor:pointer; }
+  .backup-head button:hover,.backup-item button:hover,.backup-preview button:hover { border-color:var(--accent); color:var(--cyan); }
+  .backup-item { padding:7px 0; border-bottom:1px solid var(--border); color:var(--dim); font-size:12px; }
+  .backup-item button:disabled { opacity:.45; cursor:not-allowed; }
+  .backup-preview { margin-top:10px; padding:10px; border:1px solid var(--border); border-radius:8px; color:var(--dim); font-size:12px; }
+  .backup-preview ul { margin:6px 0 10px; padding-left:20px; }
+  .backup-preview .warn { border-color:#e5484d; color:#ff7b72; }
+</style>
+</head>
+<body>
+<h1>Token Monitor</h1>
+<div class="sub"><span id="sub" class="sub-status">加载中…</span><div class="sub-tools"><div class="sub-primary"><button id="btnRefresh">立即扫描</button><select id="themeSel" title="切换主题风格"><option value="classic">经典暗色</option><option value="cyberpunk">赛博朋克</option><option value="aurora">极光矩阵</option><option value="crystal">冰晶玻璃</option><option value="nebula">深空星云</option><option value="abyss">深海荧光</option></select></div><div class="sub-exports"><a href="/api/export.csv" download class="ext">导出日报 CSV</a><a href="/api/export.csv?dimension=model" download class="ext">模型 CSV</a><a href="/api/export.csv?dimension=project&redact=1" download class="ext">脱敏项目 CSV</a><a href="/api/export.csv?dimension=tool" download class="ext">工具 CSV</a><a href="/api/export.json" download class="ext">导出 JSON</a><a href="/api/export.json?redact=1" download class="ext" title="移除项目、会话、标题和备注等个人信息">导出脱敏 JSON</a></div></div></div>
+<div class="hm-banner" id="hmBanner" hidden></div>
+<div class="grid" id="cards"></div>
+<div class="card quota" id="quota"></div>
+<h2>Token 消耗热力图</h2>
+<div class="heatmap" id="heatmap">
+  <div class="hm-head">
+    <div class="hm-tabs">
+      <button data-hm="day" class="on">日历</button>
+      <button data-hm="model">按模型</button>
+      <button data-hm="project">按项目</button>
+    </div>
+    <div class="hm-right">
+      <div class="hm-stats" id="hmStats"></div>
+      <button id="hmLatest" class="hm-latest" hidden>回到最新 →</button>
+    </div>
+  </div>
+  <div class="hm-body" id="hmBody"></div>
+  <div class="hm-foot">
+    <span class="hm-hint" id="hmHint">点击方块查看当天明细</span>
+    <span class="hm-hint" title="费用口径：仅计 Kimi Code 通道、且在 monitor-config.json 配置了价格的模型，按窗口逐日累加；未定价模型与其他工具通道不计入费用，Tokens 统计不受影响">费用仅计已定价记录 ⓘ</span>
+    <span class="hm-streak" id="hmStreak"></span>
+    <span class="hm-legend"><span>少</span><i class="sw"></i><i class="sw sw1"></i><i class="sw sw2"></i><i class="sw sw3"></i><i class="sw sw4"></i><i class="sw sw5"></i><span>多</span></span>
+  </div>
+  <section class="hm-detail" id="hmDetail">
+    <header><b id="hmDetailTitle"></b><button id="hmDetailClose">收起</button></header>
+    <div id="hmDetailBody"></div>
+  </section>
+</div>
+<div class="hm-tip" id="hmTip"></div>
+<details class="fold" id="analysisFold" open><summary>查询分析工作台（按时间 / 模型 / 项目下钻）</summary><div id="analysisWorkbench"></div></details>
+<details class="fold" id="modelCacheFold" open><summary>各模型缓存命中率与用量</summary><div class="hint">累计数据 · 未上报缓存命中的模型显示“—”，不计入总体命中率</div><div id="byModel"></div></details>
+<details class="fold" id="routerFold"><summary>9router 路由用量 <span class="router-summary-tag">独立统计 · 不并入主 Token 总量</span></summary><div id="router"></div></details>
+<div id="byToolWrap"><h2>按工具</h2><div id="byTool"></div></div>
+<details class="fold maintenance-center" id="maintenanceCenter" open><summary>维护中心</summary><div class="maintenance-tabs" role="tablist"><button class="maintenance-tab active" data-maintenance-tab="audit" role="tab">核查与性能</button><button class="maintenance-tab" data-maintenance-tab="diagnostics" role="tab">扫描诊断</button><button class="maintenance-tab" data-maintenance-tab="pricing" role="tab">价格口径</button><button class="maintenance-tab" data-maintenance-tab="quality" role="tab">数据质量</button><button class="maintenance-tab" data-maintenance-tab="simulator" role="tab">成本模拟</button><button class="maintenance-tab" data-maintenance-tab="notifications" role="tab">本机提醒</button><button class="maintenance-tab" data-maintenance-tab="backups" role="tab">备份恢复</button></div><div class="maintenance-tabpanels"><div class="maintenance-tabpanel active" data-maintenance-panel="audit" id="maintenanceAudit"></div><div class="maintenance-tabpanel" data-maintenance-panel="diagnostics" id="maintenanceDiagnostics" hidden></div><div class="maintenance-tabpanel" data-maintenance-panel="pricing" id="maintenancePricing" hidden></div><div class="maintenance-tabpanel" data-maintenance-panel="quality" id="maintenanceQuality" hidden></div><div class="maintenance-tabpanel" data-maintenance-panel="simulator" id="maintenanceSimulator" hidden></div><div class="maintenance-tabpanel" data-maintenance-panel="notifications" id="maintenanceNotifications" hidden><div class="backup-head"><b>桌面通知</b><button id="notificationEnable" type="button">启用桌面提醒</button></div><div class="hint" id="notificationStatus">仅在此浏览器授权后提醒</div><div class="notification-prefs" id="notificationPrefs"><label><input type="checkbox" data-notify-category="scan" checked>扫描失败</label><label><input type="checkbox" data-notify-category="stale" checked>数据过期</label><label><input type="checkbox" data-notify-category="watch" checked>监听降级</label><label><input type="checkbox" data-notify-category="sources" checked>来源异常</label><label><input type="checkbox" data-notify-category="audit" checked>自动核查</label><label><input type="checkbox" data-notify-category="connection" checked>连接失败</label></div></div><div class="maintenance-tabpanel" data-maintenance-panel="backups" id="maintenanceBackups" hidden><div class="backup-head"><b>本机备份</b><button id="backupRefresh">检查备份</button></div><div class="hint">扫描成功后每周自动备份；配置变化时也备份。应用恢复备份保留份数和本机镜像路径由 monitor-config.json 的 runtime.backupRetention / runtime.backupMirrorPath 控制；部署回滚快照由 runtime.deploymentBackupRetention 控制。</div><div id="backupStatus" class="hint"></div><div id="backupList"></div><div id="backupPreview"></div></div></div></details>
+<details class="fold" id="sessionFold"><summary>会话 Top 15（点击查看每次请求明细）</summary><div id="bySession"></div></details>
+
+<dialog id="sessDlg">
+  <h3 id="sessTitle"></h3>
+  <div class="body" id="sessBody"></div>
+  <div class="dlg-row"><button onclick="document.getElementById('sessDlg').close()">关闭</button></div>
+</dialog>
+
+<script>window.__UI_VERSION__ = '__UI_VERSION_VALUE__';</script>
+<script>
+function fmt(n){ n = Number(n); if (!Number.isFinite(n)) n = 0; if(n>=1e9)return(n/1e9).toFixed(2)+'B'; if(n>=1e6)return(n/1e6).toFixed(2)+'M'; if(n>=1e3)return(n/1e3).toFixed(1)+'K'; return String(n); }
+function money(n){ n = Number(n); if (!Number.isFinite(n)) n = 0; return n.toFixed(2); }
+function esc(s){ return String(s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function clampPercent(value, fallback = 0){ const n = Number(value); return Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : fallback; }
+function percentText(value){ const n = Number(value); if(!Number.isFinite(n)) return '—'; return n > 100 ? `${n.toFixed(1)}%（超额）` : `${Math.max(0, n).toFixed(1)}%`; }
+function percentCss(value){ return clampPercent(value).toFixed(1); }
+function markerCss(value){ return Math.min(99.5, Math.max(0, Number.isFinite(Number(value)) ? Number(value) : 0)).toFixed(1); }
+function percentile90(values){
+  const sorted=values.map(Number).filter(v=>Number.isFinite(v)&&v>0).sort((a,b)=>a<b?-1:a>b?1:0);
+  if(!sorted.length)return 0;
+  const rank=.9*(sorted.length-1),lo=Math.floor(rank),hi=Math.ceil(rank),fraction=rank-lo;
+  return lo===hi?sorted[lo]:sorted[lo]+(sorted[hi]-sorted[lo])*fraction;
+}
+function barHeightPercent(value, referenceValue){
+  const v=Number(value), reference=Number(referenceValue);
+  if(!Number.isFinite(v)||v<=0)return 0;
+  const scale=Number.isFinite(reference)&&reference>0?reference:v;
+  const ratio=v>=scale?1/(1+.3*(scale/v)):(v/scale)/(v/scale+.3);
+  return Math.min(92,Math.max(6,Math.round(6+86*ratio)));
+}
+
+function formatBytes(n){ n=Number(n)||0;return n>=1048576?(n/1048576).toFixed(2)+' MiB':(n/1024).toFixed(1)+' KiB';}
+function renderAuditPanel(data){
+  const d=data&&data.diagnostics||{},summary=document.getElementById('auditSummary'),button=document.getElementById('auditView');
+  if(!summary||!button)return;
+  summary.textContent=d.autoAuditEnabled?`状态：${d.autoAuditRunning?'运行中':(d.autoAuditLastStatus||'待运行')} · 周期 ${fmt(d.autoAuditIntervalHours)} 小时${d.autoAuditLastCompletedAt?' · 最近完成 '+d.autoAuditLastCompletedAt:''}`:'自动核查已关闭';
+  button.disabled=!d.autoAuditLastReport&&!d.autoAuditRunning;
+  button.onclick=loadAuditReport;
+}
+async function loadAuditReport(){
+  const box=document.getElementById('auditReport'),summary=document.getElementById('auditSummary');
+  if(!box)return;
+  box.hidden=false;box.textContent='正在读取最近一次自动核查报告…';
+  try{
+    const r=await fetch('/api/audit',{cache:'no-store',signal:AbortSignal.timeout(15000)}),d=await r.json();
+    if(!r.ok||!d.ok)throw new Error(d.error||'自动核查读取失败');
+    if(!d.report){box.textContent=d.running?'自动核查正在运行，请稍后再查看。':'还没有完成的自动核查报告。';return}
+    const report=d.report, count=Number(report.comparison&&report.comparison.mismatchCount)||0;
+    box.innerHTML=`<b>最近报告：${esc(d.reportId||'未命名')}</b><p>状态：${esc(report.status||d.status||'未知')} · 差异字段：${fmt(count)} · 基准：${esc(report.baselineGeneratedAt||'无')} · 重算：${esc(report.rebuiltGeneratedAt||'')}</p><p>${esc(report.note||'')}</p>`;
+  }catch(e){box.textContent='自动核查读取失败：'+esc(e.message)}
+}
+let performanceSummaryLoadedAt=0,performanceSummaryRequest=null,performanceSummaryCache=null;
+async function getPerformanceSummary(force=false){
+  if(!force&&performanceSummaryCache&&Date.now()-performanceSummaryLoadedAt<300000)return performanceSummaryCache;
+  if(performanceSummaryRequest)return performanceSummaryRequest;
+  performanceSummaryRequest=(async()=>{const r=await fetch('/api/observations?days=7',{cache:'no-store',signal:AbortSignal.timeout(10000)}),d=await r.json();if(!r.ok||!d.ok)throw new Error(d.error||'性能趋势读取失败');performanceSummaryCache=d.trend||{};performanceSummaryLoadedAt=Date.now();return performanceSummaryCache})().finally(()=>{performanceSummaryRequest=null});
+  return performanceSummaryRequest;
+}
+async function loadPerformanceSummary(){
+  const box=document.getElementById('performanceSummary');if(!box)return;
+  if(performanceSummaryCache&&Date.now()-performanceSummaryLoadedAt<300000){renderPerformanceSummary(performanceSummaryCache);return}
+  if(performanceSummaryRequest)return;
+  box.textContent='正在读取近 7 天扫描表现…';
+  try{renderPerformanceSummary(await getPerformanceSummary())}catch(e){const current=document.getElementById('performanceSummary');if(current)current.textContent='扫描趋势暂不可用 · 可点“查看趋势”重试'}
+}
+function renderPerformanceSummary(t){
+  const box=document.getElementById('performanceSummary');if(!box)return;
+  const duration=v=>v==null||!Number.isFinite(Number(v))?'—':`${(Number(v)/1000).toFixed(1)} 秒`;
+  const slow=Number(t.p95ScanDurationMs)>25000;
+  box.classList.toggle('performance-slow',slow);
+  box.textContent=`近 7 天 ${fmt(t.samples)} 次 · 平均 ${duration(t.avgScanDurationMs)} · P95 ${duration(t.p95ScanDurationMs)} · 峰值 ${duration(t.maxScanDurationMs)}`;
+  box.title=`状态文件峰值 ${formatBytes(t.maxStateBytes||0)} · Worker 峰值 ${(Number(t.maxWorkerPeakMB)||0).toFixed(1)} MB · 最近样本 ${t.lastSampleAt||'暂无'}`;
+}
+async function loadPerformanceTrend(){
+  const box=document.getElementById('trendReport');if(!box)return;box.hidden=false;box.textContent='正在读取扫描性能趋势…';
+  try{const t=await getPerformanceSummary(true);box.innerHTML=`<p>样本 ${fmt(t.samples)} 条 · 平均扫描 ${Number(t.avgScanDurationMs||0).toFixed(0)} ms · P95 ${Number(t.p95ScanDurationMs||0).toFixed(0)} ms · 峰值 ${Number(t.maxScanDurationMs||0).toFixed(0)} ms</p><p>状态文件峰值 ${formatBytes(t.maxStateBytes||0)} · worker 峰值 ${(Number(t.maxWorkerPeakMB)||0).toFixed(1)} MB · 最近样本 ${esc(t.lastSampleAt||'暂无')}</p>`;renderPerformanceSummary(t)}catch(e){box.textContent='性能趋势读取失败：'+esc(e.message)}
+}
+async function loadBackupList(){
+  const status=document.getElementById('backupStatus'),list=document.getElementById('backupList'),preview=document.getElementById('backupPreview');
+  status.textContent='正在检查备份文件与 SHA-256 校验…';preview.innerHTML='';
+  try{
+    const r=await fetch('/api/backups',{cache:'no-store',signal:AbortSignal.timeout(15000)}),d=await r.json();
+    if(!r.ok||!d.ok)throw new Error(d.error||'备份列表读取失败');
+    const items=d.backups||[];
+    status.textContent=items.length?`找到 ${items.length} 份本机备份；校验通过的备份才可预览恢复。`:'还没有可用备份；下一次扫描成功后会创建。';
+    list.innerHTML=items.map(b=>`<div class="backup-item"><span><b>${esc(b.createdAt||b.id)}</b> · ${formatBytes(b.sizeBytes)} · ${b.valid?'校验通过':'校验失败'}</span><button data-backup-preview="${esc(b.id)}" ${b.valid?'':'disabled'}>预览</button></div>`).join('');
+  }catch(e){status.textContent=`备份检查失败：${esc(e.message)}`;list.innerHTML='';}
+}
+async function previewBackup(id){
+  const box=document.getElementById('backupPreview'),status=document.getElementById('backupStatus');box.textContent='正在校验备份并生成恢复预览…';
+  try{
+    const r=await fetch('/api/backups/preview?id='+encodeURIComponent(id),{cache:'no-store',signal:AbortSignal.timeout(20000)}),d=await r.json();
+    if(!r.ok||!d.ok)throw new Error(d.error||'备份校验失败');
+    box.innerHTML=`<div class="backup-preview"><b>恢复预览：${esc(d.createdAt)}</b><div class="hint">将替换本机扫描状态、历史汇总、快照、模型配置、热力图配置和备注。恢复前会另存当前数据。</div><ul>${(d.files||[]).map(f=>`<li>${esc(f.name)}：${f.present?'校验通过 · '+formatBytes(f.sizeBytes):'备份中不存在'}</li>`).join('')}</ul>${d.restorable?`<button class="warn" data-backup-restore="${esc(d.id)}">确认恢复此备份…</button>`:`<div class="hint">${esc(d.restoreError||'此备份不可恢复')}</div>`}</div>`;
+    status.textContent=d.valid?'备份完整性校验通过。':'备份校验失败。';
+  }catch(e){box.textContent='';status.textContent=`恢复预览失败：${esc(e.message)}`;}
+}
+async function restoreBackup(id){
+  if(!window.confirm('将先备份当前状态，再事务式恢复所选备份。恢复期间面板会重新扫描；确定继续吗？'))return;
+  const status=document.getElementById('backupStatus');status.textContent='正在校验并恢复…';
+  try{
+    const r=await fetch('/api/backups/restore',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({backupId:id,confirm:true}),signal:AbortSignal.timeout(30000)}),d=await r.json();
+    if(!r.ok||!d.ok)throw new Error(d.error||'恢复失败');
+    status.textContent=`已恢复备份 ${d.backupId}；当前状态另存为 ${d.safetyBackup}，正在重新扫描。`;
+    document.getElementById('backupPreview').textContent='';load(true);setTimeout(loadBackupList,2500);
+  }catch(e){status.textContent=`恢复失败：${esc(e.message)}`;}
+}
+document.getElementById('backupRefresh').addEventListener('click',loadBackupList);
+document.getElementById('backupList').addEventListener('click',e=>{const b=e.target.closest('[data-backup-preview]');if(b)previewBackup(b.dataset.backupPreview)});
+document.getElementById('backupPreview').addEventListener('click',e=>{const b=e.target.closest('[data-backup-restore]');if(b)restoreBackup(b.dataset.backupRestore)});
+
+const notificationEnabledKey='tokenMonitorLocalNotificationsEnabled';
+const notificationPrefsKey='tokenMonitorLocalNotificationPrefs';
+const notificationLastSentKey='tokenMonitorLocalNotificationLastSent';
+const notificationCategories=['scan','stale','watch','sources','audit','connection'];
+function notificationPrefs(){let value={};try{value=JSON.parse(localStorage.getItem(notificationPrefsKey)||'{}')}catch{};return Object.fromEntries(notificationCategories.map(k=>[k,value[k]!==false]))}
+function notificationCategory(key){if(key==='connection')return 'connection';if(key.startsWith('audit')||key.includes('audit'))return 'audit';if(key.startsWith('scan')||key.includes('scan'))return 'scan';if(key.startsWith('stale')||key.includes('stale'))return 'stale';if(key.startsWith('watch')||key.includes('watch'))return 'watch';if(key.startsWith('sources')||key.includes('sources'))return 'sources';return 'scan'}
+function notificationAllowed(key){return notificationPrefs()[notificationCategory(key)]!==false}
+function renderNotificationPrefs(){const prefs=notificationPrefs();document.querySelectorAll('[data-notify-category]').forEach(el=>{el.checked=!!prefs[el.dataset.notifyCategory];el.onchange=()=>{const next=notificationPrefs();next[el.dataset.notifyCategory]=el.checked;try{localStorage.setItem(notificationPrefsKey,JSON.stringify(next))}catch{};}})}
+function sendLocalNotification(key,title,body){
+  if(!notificationAllowed(key)||!localNotificationsEnabled()||!('Notification' in window)||Notification.permission!=='granted')return;
+  const now=Date.now();let sent={};try{sent=JSON.parse(localStorage.getItem(notificationLastSentKey)||'{}')}catch{}
+  if(Number(sent[key])&&now-Number(sent[key])<3600000)return;
+  try{new Notification(`Token Monitor：${title}`,{body,tag:`token-monitor-${key}`,renotify:false});sent[key]=now;localStorage.setItem(notificationLastSentKey,JSON.stringify(sent))}catch{}
+}
+function localNotificationsEnabled(){try{return localStorage.getItem(notificationEnabledKey)==='true'}catch{return false}}
+function renderNotificationControl(){
+  const button=document.getElementById('notificationEnable'),status=document.getElementById('notificationStatus');
+  if(!button||!status)return;
+  if(!('Notification' in window)){button.disabled=true;button.textContent='浏览器不支持桌面提醒';status.textContent='可继续在面板查看扫描状态';return}
+  const enabled=localNotificationsEnabled(),permission=Notification.permission;
+  button.textContent=enabled?'关闭桌面提醒':'启用桌面提醒';
+  button.disabled=permission==='denied'&&!enabled;
+  status.textContent=permission==='denied'?'浏览器已拒绝通知，请在站点设置中手动允许。':enabled?'已启用；扫描故障、数据过期或来源不可用时最多每小时提醒一次。':'默认关闭；启用后仅在本机浏览器显示，不上传用量数据。';
+}
+async function enableLocalNotifications(){
+  const button=document.getElementById('notificationEnable'),status=document.getElementById('notificationStatus');
+  if(!('Notification' in window)){renderNotificationControl();return}
+  if(localNotificationsEnabled()){try{localStorage.setItem(notificationEnabledKey,'false')}catch{};renderNotificationControl();return}
+  let permission=Notification.permission;
+  if(permission==='default')permission=await Notification.requestPermission();
+  if(permission==='granted'){try{localStorage.setItem(notificationEnabledKey,'true')}catch{};status.textContent='桌面提醒已启用。';}
+  else{status.textContent=permission==='denied'?'浏览器拒绝了通知；可在站点设置中手动允许。':'尚未获得通知授权。'}
+  renderNotificationControl();
+  if(localNotificationsEnabled()&&window.__tmLastData)updateLocalNotifications(window.__tmLastData);
+}
+function updateLocalNotifications(data){
+  if(!data)return;
+  const diagnostics=data.diagnostics||{},generated=new Date(String(data.generatedAt||'').replace(' ','T'));
+  const age=(Date.now()-generated.getTime())/1000,limit=Number(diagnostics.staleDataWarningSeconds)||90;
+  const issues=[];
+  if(data.scanError&&!data.scanPending)issues.push(['scan-'+(data.scanErrorCode||'unknown'),'扫描失败','扫描失败；上次有效数据已保留，请打开面板查看详情。']);
+  if(Number.isFinite(age)&&age>limit)issues.push(['stale','数据过期',`统计数据已 ${Math.max(0,Math.round(age))} 秒未更新。`]);
+  if(diagnostics.sourceWatchError||diagnostics.sourceWatchEnabled===false)issues.push(['watch','实时监听不可用',`日志监听不可用，将依赖约 ${Number(diagnostics.sourceInventoryReconcileSeconds)||300} 秒一次的兜底核对。`]);
+  const sources=diagnostics.sources||[];
+  if(sources.some(s=>s.status==='error'||s.status==='partial'||Number(s.failedFiles)>0||Number(s.invalidRecords)>0))issues.push(['sources','日志来源异常','至少一个配置的数据来源读取失败或存在格式异常记录。']);
+  if(diagnostics.autoAuditLastStatus==='mismatch'||diagnostics.autoAuditLastStatus==='inconclusive')issues.push(['audit','自动核查需复核',`最近一次自动统计核查结果为 ${diagnostics.autoAuditLastStatus}，请查看 rebuild-previews 报告。`]);
+  if(data.anomaly&&data.anomaly.isAnomaly)issues.push(['anomaly','异常消耗',`${data.anomaly.today||'今日'} ${data.anomaly.severity||'warning'}：${(data.anomaly.reasons||[]).join('；')||'超过历史基线'}`]);
+  if(!issues.length){try{localStorage.removeItem(notificationLastSentKey)}catch{};return}
+  const signature=issues.map(x=>x[0]).sort().join('|');
+  sendLocalNotification(`status-${signature}`,'状态提醒',issues.map(x=>x[1]+': '+x[2]).join('；'));
+}
+document.getElementById('notificationEnable').addEventListener('click',enableLocalNotifications);
+renderNotificationPrefs();
+renderNotificationControl();
+
+function renderQualityPanel(data){
+  const panel=document.getElementById('maintenanceQuality');if(!panel)return;
+  const q=data&&data.quality||{};const status=q.status||'unknown';
+  const statusText={good:'良好',warning:'需要关注',critical:'存在问题',unknown:'暂无'}[status]||status;
+  const checks=Array.isArray(q.checks)?q.checks:[];
+  const list=(name,items,limit=8)=>Array.isArray(items)&&items.length?`<div class="quality-list"><b>${esc(name)}</b>：${items.slice(0,limit).map(esc).join('、')}${items.length>limit?'…':''}</div>`:'';
+  const plugins=Array.isArray(data&&data.providerPlugins)?data.providerPlugins:[];
+  const pluginText=plugins.length?plugins.map(p=>`${p.enabled===false?'停用':'启用'} ${p.label||p.id}`).join(' · '):'未声明插件，将从分组自动兼容';
+  const budgets=Array.isArray(data&&data.budget)?data.budget:[],recs=data&&data.recommendations||{},opportunities=Array.isArray(recs.opportunities)?recs.opportunities:[],cheapest=Array.isArray(recs.cheapestOptions)?recs.cheapestOptions:[];
+  const budgetText=budgets.length?budgets.map(b=>`${b.id}：${b.status==='critical'?'超限':b.status==='warning'?'接近':'正常'} · ${fmt(b.tokens)} Tokens · ¥${money(b.costCny)}`).join('；'):'未配置有效预算阈值';
+  panel.innerHTML=`<div class="maintenance-grid"><section class="maintenance-card"><div class="maintenance-card-title">数据可信度</div><div class="quality-score ${esc(status)}"><b>${Number.isFinite(Number(q.score))?Number(q.score):'—'}</b><span>/ 100 · ${esc(statusText)}</span></div><p class="maintenance-copy">${fmt(q.records)} 条记录 · ${fmt(q.files)} 个文件 · ${fmt(q.sourceProblemCount)} 个来源问题</p><div class="quality-checks">${checks.map(c=>`<div class="quality-check ${esc(c.status||'')}" title="${esc(c.value||'')}"><span>${esc(c.label||c.id)}</span><b>${esc(c.value||'—')}</b></div>`).join('')}</div></section><section class="maintenance-card"><div class="maintenance-card-title">插件注册表</div><p class="maintenance-copy">${esc(pluginText)}</p><p class="maintenance-copy">价格覆盖 <b>${q.pricedCoverage==null?'—':Number(q.pricedCoverage).toFixed(1)+'%'}</b> · 未归类模型 ${fmt((q.unknownModels||[]).length)} · 未定价模型 ${fmt((q.unpricedModels||[]).length)}</p>${list('未归类',q.unknownModels)}${list('未定价',q.unpricedModels)}${list('未上报缓存',q.cacheUnsupportedModels)}</section><section class="maintenance-card"><div class="maintenance-card-title">预算与成本建议</div><p class="maintenance-copy">${esc(budgetText)}</p>${opportunities.length?`<div class="quality-list"><b>优先优化</b>：${opportunities.slice(0,4).map(x=>esc(x.model+'：'+x.detail)).join('；')}</div>`:''}${cheapest.length?`<div class="quality-list"><b>低价参考</b>：${cheapest.slice(0,4).map(x=>esc(x.model+' · '+x.group+' · '+x.estimatedCnyPerMillion+' CNY/M')).join('；')}</div>`:''}</section></div>`;
+}
+
+function renderCostSimulator(data){
+  const panel=document.getElementById('maintenanceSimulator');if(!panel)return;
+  const simConfig=(data&&data.ui&&data.ui.simulator)||{};
+  const defaultDays=Math.max(1,Math.min(365,Number(simConfig.defaultDays)||30));
+  const defaultGrowth=Number(simConfig.defaultGrowthPercent)||0;
+  const defaultPrice=Number(simConfig.defaultPricePercent)||0;
+  const defaultCache=Number(simConfig.defaultCacheDeltaPercent)||0;
+  const days=Array.isArray(data&&data.heatmap&&data.heatmap.days)?data.heatmap.days.slice(-defaultDays):[];
+  const active=days.filter(d=>Number(d.tokens)>0);const divisor=Math.max(1,days.length);
+  const avgTokens=days.reduce((s,d)=>s+(Number(d.tokens)||0),0)/divisor;
+  const avgCost=days.reduce((s,d)=>s+(Number(d.costCny)||0),0)/divisor;
+  const groups=Array.isArray(data&&data.costByGroup)?data.costByGroup.filter(g=>Number(g.cny)>0):[];const groupCostTotal=groups.reduce((s,g)=>s+(Number(g.cny)||0),0);
+  panel.innerHTML=`<div class="maintenance-grid"><section class="maintenance-card maintenance-wide"><div class="maintenance-card-title">未来费用模拟</div><p class="maintenance-copy">以最近 ${days.length||0} 天为基线，只使用已计价日志；未定价模型不会被假装计入。结果是规划估算，不会修改配置。</p><div class="simulator-controls"><label>预测天数<input id="simDays" type="number" min="1" max="365" step="1" value="${defaultDays}"></label><label>用量变化 %<input id="simGrowth" type="number" min="-90" max="1000" step="5" value="${defaultGrowth}"></label><label>单价变化 %<input id="simPrice" type="number" min="-90" max="1000" step="5" value="${defaultPrice}"></label><label>缓存命中变化百分点<input id="simCache" type="number" min="-90" max="90" step="5" value="${defaultCache}"></label></div><div id="simResult" class="simulator-result"></div><div id="simBreakdown" class="simulator-breakdown"></div><p class="maintenance-statline">基线：日均 ${fmt(avgTokens)} Tokens · 日均费用 ¥${money(avgCost)} · 活跃 ${active.length}/${days.length} 天。缓存变化按输入费用差异的约 25% 做保守估算。</p></section></div>`;
+  const update=()=>{
+    const horizon=Math.max(1,Math.min(365,Number(document.getElementById('simDays').value)||30));
+    const growth=Math.max(-.9,Math.min(10,(Number(document.getElementById('simGrowth').value)||0)/100));
+    const price=Math.max(-.9,Math.min(10,(Number(document.getElementById('simPrice').value)||0)/100));
+    const cache=Math.max(-.9,Math.min(.9,(Number(document.getElementById('simCache').value)||0)/100));
+    const factor=(1+growth)*(1+price)*(1-cache*.25);const projectedTokens=avgTokens*horizon*(1+growth);const projectedCost=avgCost*horizon*factor;
+    document.getElementById('simResult').innerHTML=`<div><span>预计 Tokens</span><b>${fmt(projectedTokens)}</b></div><div><span>预计费用</span><b>¥${money(projectedCost)}</b></div><div><span>相对当前</span><b>${factor>=1?'+':''}${((factor-1)*100).toFixed(1)}%</b></div>`;
+    document.getElementById('simBreakdown').innerHTML=groups.length?groups.map(g=>`<span>${esc(g.label||g.id)}：¥${money(groupCostTotal>0?projectedCost*(Number(g.cny)||0)/groupCostTotal:0)}</span>`).join(''): '<span>暂无已计价供应商明细</span>';
+  };
+  panel.querySelectorAll('input').forEach(input=>input.addEventListener('input',update));update();
+}
+
+function renderAnalysisWorkbench(data){
+  const panel=document.getElementById('analysisWorkbench');if(!panel)return;
+  const hm=data&&data.heatmap||{},aliases=(data&&data.ui&&data.ui.aliases)||{};
+  panel.innerHTML=`<div class="analysis-controls"><label>维度<select id="analysisDimension"><option value="model">模型</option><option value="project">项目</option></select></label><label>范围<select id="analysisDays"><option value="7">近 7 天</option><option value="14">近 14 天</option><option value="30" selected>近 30 天</option><option value="90">近 90 天</option><option value="182">近 182 天</option></select></label><label>排序<select id="analysisSort"><option value="tokens">按 Tokens</option><option value="cost">按费用</option><option value="requests">按请求数</option><option value="active">按活跃天数</option></select></label><label>搜索<input id="analysisSearch" type="search" placeholder="筛选名称"></label></div><div class="hint" id="analysisHint"></div><div class="analysis-summary" id="analysisSummary"></div><div class="analysis-layout"><section class="analysis-pane"><div class="analysis-pane-title">用量趋势 <span id="analysisTrendHint"></span></div><div class="analysis-trend" id="analysisTrend"></div><div class="analysis-trend-labels" id="analysisTrendLabels"></div><div class="analysis-result" id="analysisResult"></div></section><aside class="analysis-pane"><div class="analysis-pane-title">下钻详情 <span>点击左侧任意行</span></div><div class="analysis-detail" id="analysisDetail"><div class="analysis-empty">选择一个模型或项目，查看 Top 天、Top 会话和范围内指标。</div></div></aside></div>`;
+  const dimension=document.getElementById('analysisDimension'),daysInput=document.getElementById('analysisDays'),sortInput=document.getElementById('analysisSort'),search=document.getElementById('analysisSearch'),hint=document.getElementById('analysisHint'),summary=document.getElementById('analysisSummary'),trend=document.getElementById('analysisTrend'),trendLabels=document.getElementById('analysisTrendLabels'),trendHint=document.getElementById('analysisTrendHint'),result=document.getElementById('analysisResult'),detail=document.getElementById('analysisDetail');
+  const renderDetail=(item,rangeData=null)=>{
+    if(!item){detail.innerHTML='<div class="analysis-empty">选择一个模型或项目，查看 Top 天、Top 会话和范围内指标。</div>';return;}
+    const topDays=Array.isArray(rangeData&&rangeData.topDays)?rangeData.topDays:[],sessions=Array.isArray(rangeData&&rangeData.sessions)?rangeData.sessions:[];
+    const cost=rangeData&&Number.isFinite(Number(rangeData.costCny))?Number(rangeData.costCny):item.cost;
+    const requests=rangeData&&Number.isFinite(Number(rangeData.requests))?Number(rangeData.requests):item.requests;
+    const period=item.dates.length?`${item.dates[0]} 至 ${item.dates.at(-1)}`:'当前范围';
+    detail.innerHTML=`<div class="analysis-detail-head"><div class="analysis-detail-title">${esc(item.name)}<small>${esc(period)} · ${esc(item.dimensionLabel)}</small></div><span>${item.share.toFixed(1)}% 占比</span></div><div class="analysis-detail-stats"><div class="analysis-detail-stat"><span>Tokens</span><b>${fmt(item.tokens)}</b></div><div class="analysis-detail-stat"><span>费用</span><b>¥${money(cost)}</b></div><div class="analysis-detail-stat"><span>请求数</span><b>${fmt(requests)}</b></div><div class="analysis-detail-stat"><span>平均每请求</span><b>${fmt(requests?item.tokens/requests:0)}</b></div></div><div class="analysis-detail-columns"><div><b>Top 天</b><ul class="analysis-detail-list">${topDays.length?topDays.map(x=>`<li>${esc(x.date)} · ${fmt(x.tokens)} Tokens · ¥${money(x.costCny)}</li>`).join(''):'<li>暂无明细</li>'}</ul></div><div><b>Top 会话</b><ul class="analysis-detail-list">${sessions.length?sessions.map(x=>`<li>${esc(aliases[x.title||x.id]||x.title||x.id)} · ${fmt(x.tokens)} Tokens</li>`).join(''):'<li>暂无明细</li>'}</ul></div></div>`;
+  };
+  const render=()=>{
+    const dim=dimension.value,range=Math.max(7,Math.min(182,Number(daysInput.value)||30)),needle=String(search.value||'').trim().toLowerCase();
+    const rows=Array.isArray(hm[dim==='model'?'modelRows':'projectRows'])?hm[dim==='model'?'modelRows':'projectRows']:[];
+    const allDates=Array.isArray(hm.days)?hm.days.map(x=>String(x.day||'')):[];
+    const dates=allDates.slice(-range),rowsForRange=Math.max(0,allDates.length-range);
+    const items=rows.map(r=>{
+      const vals=(r.values||[]).slice(-range).map(x=>Number(x)||0),costs=(r.costs||[]).slice(-range).map(x=>Number(x)||0),requests=(r.requests||[]).slice(-range).map(x=>Number(x)||0);
+      return {raw:String(r.name||''),name:aliases[r.name]||String(r.name||''),dimensionLabel:dim==='model'?'模型':'项目',dates,values:vals,costs,requestsByDay:requests,tokens:vals.reduce((s,v)=>s+v,0),cost:costs.reduce((s,v)=>s+v,0),requests:requests.reduce((s,v)=>s+v,0),active:vals.filter(v=>v>0).length};
+    }).filter(x=>!needle||x.name.toLowerCase().includes(needle)||x.raw.toLowerCase().includes(needle));
+    const sortKey=sortInput.value;items.sort((a,b)=>(Number(b[sortKey])||0)-(Number(a[sortKey])||0));
+    const grand=items.reduce((s,x)=>s+x.tokens,0),grandCost=items.reduce((s,x)=>s+x.cost,0),grandRequests=items.reduce((s,x)=>s+x.requests,0),activeDays=Array.from({length:range},(_,i)=>items.some(x=>(x.values[i]||0)>0)).filter(Boolean).length;
+    items.forEach(x=>x.share=grand?x.tokens/grand*100:0);
+    panel.__analysisItems=items;
+    hint.textContent=`${dim==='model'?'模型':'项目'} · ${dates.length?dates[0]+' 至 '+dates.at(-1):'当前范围'} · ${items.length} 个匹配项 · 点击行读取下钻明细`;
+    summary.innerHTML=`<div class="analysis-metric"><span>总 Tokens</span><b>${fmt(grand)}</b><small>当前筛选范围</small></div><div class="analysis-metric"><span>估算费用</span><b>¥${money(grandCost)}</b><small>仅计已定价记录</small></div><div class="analysis-metric"><span>请求数</span><b>${fmt(grandRequests)}</b><small>平均 ${fmt(grandRequests?grand/grandRequests:0)} Tokens / 次</small></div><div class="analysis-metric"><span>活跃天数</span><b>${activeDays}</b><small>范围 ${range} 天</small></div><div class="analysis-metric"><span>最大贡献</span><b>${items.length?esc(items[0].name):'—'}</b><small>${items.length?items[0].share.toFixed(1)+'% Tokens 占比':'暂无数据'}</small></div>`;
+    const daily=Array.from({length:range},(_,i)=>items.reduce((s,x)=>s+(x.values[i]||0),0)),maxDaily=Math.max(1,...daily),step=Math.max(1,Math.ceil(range/30));
+    const trendValues=daily.slice(-30);trend.style.gridTemplateColumns=`repeat(${Math.max(1,trendValues.length)},minmax(3px,1fr))`;trend.innerHTML=trendValues.map((v,i)=>`<span class="analysis-trend-bar" title="${esc(dates[Math.max(0,dates.length-30+i)]||'')} · ${fmt(v)} Tokens"><i style="height:${Math.max(2,v/maxDaily*100)}%"></i></span>`).join('');
+    const labelDates=dates.slice(-30);trendLabels.innerHTML=[0,Math.floor((labelDates.length-1)/3),Math.floor((labelDates.length-1)*2/3),labelDates.length-1].filter((v,i,a)=>a.indexOf(v)===i).map(i=>`<span>${esc(labelDates[i]||'')}</span>`).join('');trendHint.textContent=`${dates.length?dates[0]+' 至 '+dates.at(-1):''} · 峰值 ${fmt(maxDaily)} Tokens / 日`;
+    result.innerHTML=items.length?`<table class="analysis-table"><thead><tr><th>${dim==='model'?'模型':'项目'}</th><th>Tokens</th><th>费用</th><th>请求</th><th>活跃</th><th>占比</th></tr></thead><tbody>${items.slice(0,20).map((x,i)=>`<tr data-analysis-index="${i}"><td><button type="button" data-analysis-index="${i}" title="${esc(x.raw)}">${esc(x.name)}</button><div class="analysis-share-track"><i style="width:${Math.min(100,x.share).toFixed(1)}%"></i></div></td><td>${fmt(x.tokens)}</td><td>¥${money(x.cost)}</td><td>${fmt(x.requests)}</td><td>${x.active}</td><td class="analysis-share">${x.share.toFixed(1)}%</td></tr>`).join('')}</tbody></table>`:'<div class="analysis-empty">没有匹配数据</div>';
+  };
+  if(panel.dataset.analysisBound!=='true'){
+    panel.addEventListener('click',async event=>{
+      const button=event.target.closest('[data-analysis-index]');if(!button)return;
+      const item=(panel.__analysisItems||[])[Number(button.dataset.analysisIndex)];if(!item)return;
+      panel.querySelectorAll('.analysis-table tr.selected').forEach(row=>row.classList.remove('selected'));button.closest('tr')?.classList.add('selected');renderDetail(item);
+      try{const q=new URLSearchParams({dimension:dimension.value,value:item.raw,days:daysInput.value});const r=await fetch('/api/range?'+q,{cache:'no-store'}),d=await r.json();if(!r.ok)throw new Error(d.error||'读取失败');renderDetail(item,d);}catch(e){detail.innerHTML=`<div class="analysis-empty">下钻读取失败：${esc(e.message)}</div>`;}
+    });
+    panel.dataset.analysisBound='true';
+  }
+  [dimension,daysInput,sortInput,search].forEach(x=>{x.addEventListener('input',render);x.addEventListener('change',render)});render();
+}
+
+function table(obj, nameLabel, sessClick){
+  const rows = Object.entries(obj || {}).sort((a,b)=>b[1].totalTokens-a[1].totalTokens);
+  if(!rows.length) return '<div class="card">暂无数据</div>';
+  if(nameLabel==='模型'){
+    const aliases=(window.__tmModelAliases&&typeof window.__tmModelAliases==='object')?window.__tmModelAliases:{};
+    return `<div class="model-cache-table">${rows.map(([k,r],i)=>{const tracked=r.cacheTracked!==false&&r.cacheHitRate!=null;const rate=tracked?clampPercent(r.cacheHitRate):0;const alias=aliases[k]||k;return `<article class="model-rank-card" title="${esc(k)}"><div class="model-rank-head"><span class="model-rank-num">${String(i+1).padStart(2,'0')}</span><span class="model-rank-name">${esc(alias)}</span><span class="model-rank-rate${tracked?'':' muted'}">${tracked?percentText(r.cacheHitRate):'—'}</span></div><div class="model-rank-bar"><span class="${tracked?'':'muted'}" style="width:${percentCss(rate)}%"></span></div><div class="model-rank-meta"><span>Tokens <b>${fmt(r.totalTokens)}</b></span><span>请求 <b>${fmt(r.requests)}</b></span></div><div class="model-rank-detail">输入 ${fmt(r.input)} · 输出 ${fmt(r.output)} · 缓存 ${fmt(r.cacheRead)}</div></article>`}).join('')}</div>`;
+  }
+  return `<table><tr><th>${nameLabel}</th><th>输入</th><th>输出</th><th>缓存读取</th><th title="未上报缓存的模型不计入命中率">缓存命中</th><th>请求</th><th>合计</th></tr>` +
+    rows.map(([k,r]) => `<tr ${sessClick ? `class="sess" data-sid="${esc(k)}"` : ''}><td class="mono" title="${esc(k)}">${esc(k)}</td><td>${fmt(r.input)}</td><td>${fmt(r.output)}</td><td>${fmt(r.cacheRead)}</td><td>${r.cacheTracked === false || r.cacheHitRate == null ? '—' : esc(r.cacheHitRate) + '%'}</td><td>${fmt(r.requests)}</td><td>${fmt(r.totalTokens)}</td></tr>`).join('') + '</table>';
+}
+
+function scanFailureText(code) {
+  return ({ config: '模型配置读取失败：请检查 monitor-config.json，修复后重新扫描', history: '历史汇总读取失败：原文件已保留，请先备份并检查 history.json', timeout: '扫描超时：已保留上次数据', launch: '扫描进程启动失败：请检查 PowerShell 和 monitor.log', recovery: '扫描数据恢复未完成：请保留恢复文件并检查 monitor.log', scan: '后台扫描或结果交接失败：已保留上次数据，请查看 monitor.log' })[code] || '后台扫描失败：已保留上次数据，请查看 monitor.log';
+}
+let loadPromise = null, forceQueued = false, scanPollTimer = null;
+function scheduleScanPoll(delay = 2000) {
+  if (scanPollTimer !== null) return;
+  scanPollTimer = setTimeout(() => { scanPollTimer = null; load(false); }, delay);
+}
+function load(force) {
+  if (loadPromise) { if (force) forceQueued = true; return loadPromise; }
+  loadPromise = performLoad(force).catch(() => {
+    document.getElementById('sub').textContent = '连接本地服务失败或超时，5 秒后重试；如服务已关闭，请通过桌面图标重新启动';
+    sendLocalNotification('connection', '连接失败', '无法连接本机 Token Monitor 服务；请检查服务是否仍在运行。');
+    scheduleScanPoll(5000);
+  }).finally(() => {
+    loadPromise = null;
+    if (forceQueued) { forceQueued = false; load(true); }
+  });
+  return loadPromise;
+}
+async function performLoad(force){
+  if (force) document.getElementById('sub').textContent = '扫描中…';
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  let r, DATA;
+  try {
+    r = await fetch('/api/data' + (force ? '?refresh=1' : ''), { signal: controller.signal });
+    DATA = await r.json();
+  } finally { clearTimeout(timeout); }
+  const isRenderableSnapshot = value => !!(value && value.totals && value.todayTotals && value.heatmap);
+  const pendingResponse = !r.ok && !!(DATA && DATA.scanPending);
+  if (pendingResponse && !isRenderableSnapshot(DATA) && window.__tmLastStableData) {
+    DATA = Object.assign({}, window.__tmLastStableData, DATA);
+  }
+  window.__tmLastData = DATA;
+  if (isRenderableSnapshot(DATA)) window.__tmLastStableData = DATA;
+  if (pendingResponse) {
+    updateLocalNotifications(DATA);
+    document.getElementById('sub').textContent = DATA.error || '扫描中，请稍候…';
+    scheduleScanPoll();
+    if (!isRenderableSnapshot(DATA)) {
+      const cards = document.getElementById('cards');
+      if (cards) cards.innerHTML = '<section class="card scan-placeholder"><b>正在准备首次扫描</b><div class="hint">扫描完成后会自动显示统计数据，请稍候…</div></section>';
+      return;
+    }
+  }
+  if (!r.ok && !pendingResponse) {
+    sendLocalNotification(`scan-${DATA.scanErrorCode || 'server'}`, '扫描失败', DATA.scanErrorCode ? scanFailureText(DATA.scanErrorCode) : (DATA.error || `服务返回 ${r.status}，请点击立即扫描重试`));
+    document.getElementById('sub').textContent = DATA.scanErrorCode ? scanFailureText(DATA.scanErrorCode) : (DATA.error || `服务返回 ${r.status}，请点击立即扫描重试`);
+    return;
+  }
+  if (DATA.scanPending) scheduleScanPoll();
+  updateLocalNotifications(DATA);
+  const finished = DATA.scanFinishedAt ? new Date(DATA.scanFinishedAt) : null;
+  const finishedText = finished && Number.isFinite(finished.getTime()) ? finished.toLocaleTimeString('zh-CN', { hour12: false }) : '暂无';
+  const durationText = Number.isFinite(Number(DATA.scanDurationMs)) && DATA.scanDurationMs != null ? ` · 耗时 ${(Number(DATA.scanDurationMs) / 1000).toFixed(1)} 秒` : '';
+  const retryAt = DATA.scanRetryAt ? new Date(DATA.scanRetryAt) : null;
+  const retryText = retryAt && Number.isFinite(retryAt.getTime()) ? `，预计 ${retryAt.toLocaleTimeString('zh-CN', { hour12: false })} 后自动重试` : '';
+  const started = DATA.scanStartedAt ? new Date(DATA.scanStartedAt).getTime() : NaN;
+  const runningText = Number.isFinite(started) ? `（已运行 ${Math.max(0, Math.floor((Date.now() - started) / 1000))} 秒）` : '';
+  document.getElementById('sub').textContent = `数据时间：${DATA.generatedAt} · 约每 30 秒尝试扫描 · 上次完成 ${finishedText}${durationText}` +
+    (DATA.scanPending ? ` · 正在扫描${runningText}，显示上次数据${DATA.scanQueued ? '；已排队再次扫描' : ''}` : DATA.scanError ? ` · ${scanFailureText(DATA.scanErrorCode)}${DATA.scanErrorCode === 'recovery' ? '' : retryText}` : '') +
+    (DATA.configError ? ' · 模型配置读取失败，请检查 monitor-config.json' : '');
+
+  (function () {
+    const msgs = [];
+    if (DATA.uiVersion && window.__UI_VERSION__ && String(DATA.uiVersion) !== String(window.__UI_VERSION__)) {
+      msgs.push('<span>界面已更新</span><button onclick="location.reload()">刷新页面</button>');
+    }
+    const freshness = DATA.diagnostics || {};
+    const staleLimit = Number(freshness.staleDataWarningSeconds) || 90;
+    const gen = new Date(String(DATA.generatedAt || '').replace(' ', 'T'));
+    const age = (Date.now() - gen.getTime()) / 1000;
+    if (Number.isFinite(age) && age > staleLimit) {
+      msgs.push(`<span>数据已 ${Math.round(age)} 秒未更新（提醒阈值 ${staleLimit} 秒）${DATA.scanPending ? '，正在更新' : DATA.scanError ? '，最近扫描失败' : '，请检查扫描状态'}</span>`);
+    }
+    if (freshness.sourceWatchError) {
+      msgs.push(`<span>${esc(freshness.sourceWatchError)}；自动更新可能延迟</span>`);
+    } else if (freshness.sourceWatchEnabled === false) {
+      msgs.push(`<span>来源目录实时监听不可用；约每 ${fmt(freshness.sourceInventoryReconcileSeconds)} 秒全量核对</span>`);
+    }
+    if (DATA.scanError && !DATA.scanPending) msgs.push(`<span>${esc(scanFailureText(DATA.scanErrorCode))}</span>`);
+    if (DATA.router && !DATA.router.available) msgs.push('<span>9router 用量暂不可用；本地日志仍可查看</span>');
+    if (DATA.pricing && Number(DATA.pricing.staleDays) > 90) msgs.push(`<span>价格表已 ${DATA.pricing.staleDays} 天未更新</span>`);
+    if (DATA.anomaly && DATA.anomaly.isAnomaly) msgs.push(`<span>今日消耗异常（${esc(DATA.anomaly.severity || 'warning')}）：历史基线 ${Number(DATA.anomaly.ratio) || 0} 倍${DATA.anomaly.reasons && DATA.anomaly.reasons.length ? ' · ' + esc(DATA.anomaly.reasons.join('；')) : ''}</span>`);
+    const banner = document.getElementById('hmBanner');
+    banner.innerHTML = msgs.join('');
+    banner.hidden = msgs.length === 0;
+  })();
+
+  const t = DATA.totals, td = DATA.todayTotals;
+  const ignoredPrices = new Set(((DATA.ui && DATA.ui.ignoredUnpricedModels) || []).map(x => String(x).toLowerCase()));
+  const isIgnoredPrice = name => ignoredPrices.has(String(name).toLowerCase());
+  const unpricedAll = (DATA.costByGroup || []).flatMap(g => g.unpricedModels || []).filter(m => !isIgnoredPrice(m));
+  const costGroups = DATA.costByGroup || [];
+  const allUnpriced = [...new Set(costGroups.flatMap(g => g.unpricedModels || []))];
+  const usedModels = Object.entries(DATA.byModel || {}).filter(([,r]) => Number(r.totalTokens) > 0);
+  const unpricedModelKeys = new Set(allUnpriced.map(x => String(x).toLowerCase()));
+  const pricedModelEntries = usedModels.filter(([name]) => !unpricedModelKeys.has(String(name).toLowerCase()) && !isIgnoredPrice(name));
+  const unpricedUsedEntries = usedModels.filter(([name]) => unpricedModelKeys.has(String(name).toLowerCase()) && !isIgnoredPrice(name));
+  const ignoredUsedEntries = usedModels.filter(([name]) => isIgnoredPrice(name));
+  const totalModelTokens = usedModels.reduce((sum,[,r]) => sum + Math.max(0,Number(r.totalTokens)||0),0);
+  const pricedModelTokens = pricedModelEntries.reduce((sum,[,r]) => sum + Math.max(0,Number(r.totalTokens)||0),0);
+  const costCoverage = totalModelTokens > 0 ? 100 * pricedModelTokens / totalModelTokens : null;
+  const costCoverageText = costCoverage == null ? '暂无模型用量' : `费用覆盖 <b>${costCoverage.toFixed(1)}%</b> Tokens · 已计价 ${pricedModelEntries.length}/${usedModels.length} 个模型` + (unpricedUsedEntries.length ? ` · 未定价 ${unpricedUsedEntries.length}` : '') + (ignoredUsedEntries.length ? ` · 按配置忽略 ${ignoredUsedEntries.length}` : '');
+  const costCoverageTitle = `模型用量 ${fmt(pricedModelTokens)} / ${fmt(totalModelTokens)} Tokens 已纳入计价` + (unpricedUsedEntries.length ? `；未定价：${unpricedUsedEntries.map(([name])=>name).join(', ')}` : '') + (ignoredUsedEntries.length ? `；忽略：${ignoredUsedEntries.map(([name])=>name).join(', ')}` : '');
+  const resources = DATA.resourceStats || {}, diagnostics = DATA.diagnostics || {}, timings = DATA.scanTimings || {};
+  const resourceValue = (v, unit) => v == null ? '暂无' : `${Number(v).toFixed(1)} ${unit}`;
+  const timingValue = v => v == null ? '暂无' : `${Number(v).toFixed(0)} ms`;
+  const cacheState = diagnostics.overallCacheHit ? '全局汇总命中' : '本轮重建/更新';
+  const backupAudit = DATA.backupIntegrity || {};
+  const backupAuditLabel = { passed:'校验通过', failed:'发现备份问题', interrupted:'上次核查中断', no_backups:'尚无备份', never:'等待首次核查', running:'正在只读核查', completed_without_result:'核查未生成结果', state_invalid:'核查状态不可读' }[backupAudit.status] || '状态未知';
+  const backupAuditDetail = backupAudit.status === 'passed' ? `已检查 ${fmt(backupAudit.checkedCount)} 份最近备份，哈希与可恢复结构均通过` : backupAudit.status === 'failed' ? `有效 ${fmt(backupAudit.validCount)} / ${fmt(backupAudit.checkedCount)} 份${backupAudit.failedBackups && backupAudit.failedBackups.length ? ` · 问题：${backupAudit.failedBackups.map(x=>x.id).join(', ')}` : backupAudit.error ? ` · ${backupAudit.error}` : ''}` : backupAudit.status === 'running' ? '只读检查清单哈希和恢复必需文件结构，不会执行恢复' : backupAudit.status === 'no_backups' ? '尚未创建可检查的本机备份' : backupAudit.error || '服务空闲时按自动核查周期检查';
+  const auditText = diagnostics.autoAuditEnabled ? `自动核查 ${diagnostics.autoAuditRunning ? '运行中' : (diagnostics.autoAuditLastStatus || '待运行')} · 每 ${fmt(diagnostics.autoAuditIntervalHours)} 小时` : '自动核查关闭';
+  const compactionText = diagnostics.stateCompactionEnabled ? `归档缓存保留 ${fmt(diagnostics.stateArchivedRetentionDays)} 天` : '状态压缩关闭';
+  const diagnosticText = `数据文件 ${fmt(diagnostics.sourceFiles)} · 记录 ${fmt(diagnostics.records)} · 目录核对全量 ${fmt(diagnostics.sourceInventoryFull)} / 清单复用 ${fmt(diagnostics.sourceInventoryCached)} · 监听 ${diagnostics.sourceWatchEnabled ? '运行' : '不可用'}${diagnostics.sourceWatchError ? `（${diagnostics.sourceWatchError}）` : ''} · ${fmt(diagnostics.sourceInventoryReconcileSeconds)} 秒兜底核对 · 唤醒恢复 ${fmt(diagnostics.resumeCount)} 次 · ${compactionText} · ${auditText} · ${cacheState}（重建 ${fmt(diagnostics.rebuiltFiles)} / 追加 ${fmt(diagnostics.extendedFiles)} / 复用 ${fmt(diagnostics.reusedFiles)}）`;
+  const sourceStatusText = { ok:'正常', disabled:'已停用', missing:'未配置/目录缺失', partial:'部分文件失败', error:'来源不可读' };
+  const sourceRows = (diagnostics.sources || []).map(s => {
+    const status = sourceStatusText[s.status] || '状态未知';
+    const failed = Number(s.failedFiles) || 0, invalid = Number(s.invalidRecords) || 0;
+    const invalidText = s.invalidRecordsKnown === false ? ' · 历史缓存格式异常数未统计' : (invalid ? ` · 格式异常 ${fmt(invalid)} 行` : '');
+    const inventoryText = s.inventoryMode === 'cached' ? ' · 目录清单复用' : (String(s.inventoryMode || '').startsWith('full') ? ' · 目录全量核对' : '');
+    const details = `${fmt(s.files)} 个文件 · ${fmt(s.records)} 条记录 · ${Number(s.elapsedMs) || 0} ms` + inventoryText + (s.cachedFiles ? ` · 沿用缓存 ${fmt(s.cachedFiles)} 个文件` : '') + invalidText + (failed ? ` · 失败 ${fmt(failed)} 个文件` : '');
+    const title = s.error ? ` title="${esc(s.error)}"` : '';
+    return `<div class="source-health-row"${title}><b>${esc(s.tool || s.id)}</b>：${esc(status)} · ${esc(details)}</div>`;
+  }).join('') || '暂无来源诊断';
+  const timingText = `进程启动 ${timingValue(timings.workerBootstrapMs)} · 状态读取 ${timingValue(timings.stateLoadMs)} · 扫描汇总 ${timingValue(timings.workerScanMs)} · 结果写入 ${timingValue(timings.bundleWriteMs)} · 结果交接 ${timingValue(timings.bundleReadMs)} · 安全提交 ${timingValue(timings.commitMs)} · 费用/分组累计 ${timingValue(diagnostics.pricingMs)} · 本轮模型计价解析 ${fmt(diagnostics.pricingModelsResolved)} 次 · 全量合并 ${timingValue(diagnostics.fullMergeMs)} · 新文件差量合并 ${timingValue(diagnostics.incrementalMergeMs)}（${fmt(diagnostics.incrementalMergeFiles)} 文件） · 记录交接 ${formatBytes(timings.bundleBytes)} / ${esc(timings.recordTransferMode || '—')} ${fmt(timings.recordsTransferred)} 条`;
+  const pricingHistory = DATA.pricing && DATA.pricing.history || {};
+  const recentPricingVersions = (pricingHistory.versions || []).slice(-5).map(v => `${v.label || String(v.fingerprint || '').slice(0,8)}（${v.effectiveFrom || '日期未知'}）`).join(' → ');
+  const pricingSummary = DATA.pricing ? `口径 ${DATA.pricing.mode === 'preserve-first' ? '保留首次估价' : '按当前价格重算'} · 当前版本 ${DATA.pricing.version || pricingHistory.label || '未命名'} · 生效 ${DATA.pricing.effectiveFrom || DATA.pricing.updatedAt || '未设置'} · 已留存 ${Number(pricingHistory.versionCount)||0} 个版本${recentPricingVersions ? ` · ${recentPricingVersions}` : ''} · 可在配置中调整 priceEffectiveFrom` : '价格版本未加载';
+  const backupSummary = DATA.backupPolicy ? `备份保留 ${DATA.backupPolicy.retention} 份 · 镜像 ${DATA.backupPolicy.mirrorEnabled ? '已开启' : '未开启'}` : '';
+  const anomaly=DATA.anomaly||{};const anomalyLabel=anomaly.severity==='critical'?'严重':anomaly.severity==='warning'?'关注':anomaly.severity==='disabled'?'已关闭':'正常';
+  const anomalyCard=`<section class="maintenance-card"><div class="maintenance-card-title">异常防跑飞</div><p class="maintenance-copy">状态：<b>${esc(anomalyLabel)}</b> · 今日 ${fmt(anomaly.todayTokens)} Tokens · 历史中位数 ${fmt(anomaly.baselineMedian)} · ${Number(anomaly.ratio||0).toFixed(1)} 倍</p><p class="maintenance-copy">${esc((anomaly.reasons||[]).join('；')||'当前未超过历史基线或预算')}</p><div class="maintenance-statline">窗口 ${fmt(anomaly.config&&anomaly.config.windowDays||14)} 天 · P90 ${fmt(anomaly.baselineP90)} · 日预算 ${anomaly.config&&Number(anomaly.config.dailyBudgetCny)>0?'¥'+money(anomaly.config.dailyBudgetCny):'未设置'}</div></section>`;
+  const auditCard=`<section class="maintenance-card"><div class="maintenance-card-head"><div><b>自动核查</b><span class="maintenance-kicker" id="auditSummary">${esc(auditText)}</span></div><button id="auditView" type="button">查看报告</button></div><div class="maintenance-card-body" id="auditReport" hidden></div></section>`;
+  const backupAuditCard=`<section class="maintenance-card"><div><b class="maintenance-card-title">备份完整性</b><span class="maintenance-kicker">${esc(backupAuditLabel)}${backupAudit.completedAt ? ` · ${esc(backupAudit.completedAt)}` : ''}</span></div><div class="maintenance-card-body">${esc(backupAuditDetail)}</div><div class="maintenance-statline">${esc(backupSummary)} · 只读 SHA-256 与恢复结构校验 · 每 ${fmt(diagnostics.autoAuditIntervalHours)} 小时 · 不会执行恢复或修改备份</div></section>`;
+  const trendCard=`<section class="maintenance-card"><div class="maintenance-card-head"><div><b>扫描性能</b><span class="maintenance-kicker">最近 7 天</span></div><button id="trendView" type="button">查看趋势</button></div><div class="maintenance-statline" id="performanceSummary">读取近 7 天扫描表现…</div><div class="maintenance-card-body" id="trendReport" hidden></div><div class="maintenance-statline">样本 ${fmt(diagnostics.performanceSamples || '—')} · 状态文件 ${compactionText}</div></section>`;
+  const unpricedCard=`<section class="maintenance-card"><div class="maintenance-card-head"><div><b>未定价模型</b><span class="maintenance-kicker">${fmt(unpricedAll.length)} 个</span></div><button id="copyUnpriced" type="button" ${unpricedAll.length?'':'disabled'}>复制片段</button></div><div class="maintenance-card-body" id="unpricedSummary">${esc(unpricedAll.length?unpricedAll.join('、'):'当前没有未定价模型')}</div></section>`;
+  const resourceCard=`<section class="maintenance-card"><div class="maintenance-card-title">进程与资源</div><div class="maintenance-kv"><span>服务 PID</span><b>${esc(resources.servicePid || '—')}</b><span>Worker PID</span><b>${esc(resources.workerPid || '—')}</b><span>服务内存</span><b>${resourceValue(resources.serviceMemoryMB, 'MB')}</b><span>Worker 内存</span><b>${resourceValue(resources.workerMemoryMB, 'MB')}</b><span>Worker 峰值</span><b>${resourceValue(resources.lastWorkerPeakMB, 'MB')}</b><span>CPU 累计</span><b>${resourceValue(resources.lastWorkerCpuSeconds, '秒')}</b></div></section>`;
+  const scanCard=`<section class="maintenance-card"><div class="maintenance-card-title">最近扫描</div><p class="maintenance-copy">${esc(diagnosticText)}</p><p class="maintenance-copy">费用根据配置中的模型单价和汇率估算，不包含未定价用量及联网搜索费用。</p></section>`;
+  const sourceCard=`<section class="maintenance-card maintenance-wide"><div class="maintenance-card-title">来源扫描状态</div><div class="source-health maintenance-source-health">${sourceRows}</div></section>`;
+  const timingCard=`<section class="maintenance-card maintenance-wide"><div class="maintenance-card-title">阶段耗时</div><p class="maintenance-copy">${esc(timingText)}</p></section>`;
+  const plugins = Array.isArray(DATA.providerPlugins) ? DATA.providerPlugins : [];
+  const pluginSummary = plugins.length ? `插件 ${plugins.length} 个 · ${plugins.filter(p=>p.enabled!==false).length} 个启用 · ${plugins.map(p=>p.label||p.id).join('、')}` : '未声明 providerPlugins；当前按 groups 兼容运行';
+  const pricingCard=`<section class="maintenance-card"><div class="maintenance-card-title">价格追溯</div><p class="maintenance-copy">${esc(pricingSummary)}</p><p class="maintenance-copy">${esc(pluginSummary)}</p></section>`;
+  document.getElementById('maintenanceAudit').innerHTML = `<div class="maintenance-grid">${auditCard}${trendCard}${backupAuditCard}${anomalyCard}</div>`;
+  document.getElementById('maintenanceDiagnostics').innerHTML = `<div class="maintenance-grid">${resourceCard}${scanCard}${sourceCard}${timingCard}</div>`;
+  document.getElementById('maintenancePricing').innerHTML = `<div class="maintenance-grid">${unpricedCard}${pricingCard}</div>`;
+  renderAnalysisWorkbench(DATA);
+  renderQualityPanel(DATA);
+  renderCostSimulator(DATA);
+  renderAuditPanel(DATA);
+  loadPerformanceSummary();
+  if (!window.__maintenanceTabsBound) {
+    document.querySelectorAll('[data-maintenance-tab]').forEach(tab=>tab.addEventListener('click',()=>{
+      const key=tab.dataset.maintenanceTab;
+      document.querySelectorAll('[data-maintenance-tab]').forEach(x=>x.classList.toggle('active',x===tab));
+      document.querySelectorAll('[data-maintenance-panel]').forEach(panel=>{panel.hidden=panel.dataset.maintenancePanel!==key;panel.classList.toggle('active',panel.dataset.maintenancePanel===key)});
+    }));
+    window.__maintenanceTabsBound=true;
+  }
+  const trendButton=document.getElementById('trendView');if(trendButton)trendButton.onclick=loadPerformanceTrend;
+  const copyUnpriced=document.getElementById('copyUnpriced');if(copyUnpriced)copyUnpriced.onclick=async()=>{const snippet=JSON.stringify({pricing:{models:unpricedAll.map(model=>({match:model,input:0,output:0,cacheRead:0}))}},null,2);try{await navigator.clipboard.writeText(snippet);document.getElementById('unpricedSummary').textContent='配置片段已复制；请把 0 替换为实际价格并放入对应分组。'}catch{document.getElementById('unpricedSummary').textContent=snippet}};
+  const hasIncompleteCost = costGroups.some(g => (g.unpricedModels || []).length);
+  const costLines = costGroups.map(g => {
+    const pending = (g.unpricedModels || []).some(m => !isIgnoredPrice(m));
+    const label = String(g.label || '').replace(/\s*[（(][^）)]*[）)]/g, '').trim();
+    const value = pending && !Number(g.cny) ? '未定价' : `¥${money(g.cny)}`;
+    return `<div class="cost-line"><span>${esc(label)}</span><b>${esc(value)}</b></div>`;
+  }).join('');
+  const costWarning = (hasIncompleteCost ? '部分用量未计价' : '') +
+    (unpricedAll.length ? ` · 未定价：${unpricedAll.slice(0, 3).join(', ')}${unpricedAll.length > 3 ? '…' : ''}` : '');
+  const costComparison = `首次估价 ¥${money(DATA.estimatedCostFirstCny)} · 当前价格 ¥${money(DATA.estimatedCostCurrentCny)}`;
+  const metric = (label, value, hint = '') => `<div class="overview-metric"><div class="label">${esc(label)}</div><div class="value">${esc(value)}</div>${hint ? `<div class="hint">${esc(hint)}</div>` : ''}</div>`;
+  const todayHeat = Array.isArray(DATA.heatmap && DATA.heatmap.days) ? DATA.heatmap.days.find(d => d.day === DATA.today) : null;
+  const todayAvg = Number(td.requests) > 0 ? fmt(Number(td.totalTokens) / Number(td.requests)) : '—';
+  const todayCost = todayHeat && todayHeat.costCny != null ? `¥${money(todayHeat.costCny)}` : '暂无数据';
+  document.getElementById('cards').innerHTML =
+    `<section class="card overview-group"><div class="overview-title">今日用量</div><div class="overview-metrics">` +
+      metric('Tokens', fmt(td.totalTokens), `输入 ${fmt(td.input+td.cacheRead)} · 输出 ${fmt(td.output)}`) +
+      metric('请求数', td.requests) + `</div>` +
+      `<div class="overview-sub"><span title="今日总 Tokens ÷ 今日请求数">平均每次 <b>${todayAvg} tokens</b></span>` +
+      `<span title="根据已配置单价及本机日志估算，不含未定价模型和联网搜索费用">今日费用估算 <b>${todayCost}</b></span></div></section>` +
+    `<section class="card overview-group"><div class="overview-title">累计用量</div><div class="overview-metrics">` +
+      metric('Tokens', fmt(t.totalTokens), `输入 ${fmt(t.input+t.cacheRead)} · 输出 ${fmt(t.output)}`) +
+      metric('请求数', t.requests) + `</div>` +
+      `<div class="overview-sub"><span title="不含未上报缓存的模型">缓存命中 <b>${t.cacheTracked === false ? '—' : esc(t.cacheHitRate)+'%'}</b></span>` +
+      `<span title="按缓存读取与输入价差估算">缓存节省 <b>¥${money(DATA.cacheSavingsCny)}</b></span></div></section>` +
+    `<section class="card overview-group overview-cost"><div class="label">累计消耗价值 · 估算</div><div class="value">¥${money(DATA.estimatedCostCny)}</div>` +
+      `<div class="cost-lines">${costLines}</div><div class="cost-coverage${costCoverage!=null&&costCoverage<99.9?' partial':''}" title="${esc(costCoverageTitle)}">${costCoverageText}</div><div class="cost-warning">${esc(costComparison)}</div>${costWarning ? `<div class="cost-warning">${esc(costWarning)}</div>` : ''}</section>`;
+
+  if (DATA.quota) {
+    const q = DATA.quota;
+    const providers = Array.isArray(q.providers) ? q.providers : [];
+    const totalUsed = q.totalUsed != null ? q.totalUsed : providers.reduce((s, p) => s + (p.used || 0), 0);
+    const palette = [
+      'linear-gradient(90deg,#18a04a,#4ade80)',
+      'linear-gradient(90deg,#1d4ed8,#60a5fa)',
+      'linear-gradient(90deg,#b45309,#fbbf24)',
+      'linear-gradient(90deg,#7c3aed,#c4b5fd)',
+      'linear-gradient(90deg,#0f766e,#5eead4)',
+      'linear-gradient(90deg,#be123c,#fda4af)'
+    ];
+    const rows = providers.map((p, i) => {
+      const share = clampPercent(totalUsed > 0 ? 100 * (Number(p.used) || 0) / totalUsed : 0);
+      const quota = Number(p.quota || 0);
+      const rawPct = Number(p.usedPercent);
+      const pct = clampPercent(rawPct);
+      const warnPct = quota > 0 ? clampPercent(100 * (Number(p.warnThreshold) || 0) / quota) : 0;
+      const over = !!p.overWarn || (Number.isFinite(rawPct) && rawPct >= 100);
+      const bar = quota > 0
+        ? `<div class="qbar"><div class="qfill${over ? ' warn' : ''}" style="width:${percentCss(pct)}%"></div><div class="qmark" style="left:${markerCss(warnPct)}%"></div></div>`
+        : `<div class="qbar"><div style="height:100%;border-radius:8px;width:${percentCss(share)}%;opacity:.55;background:${palette[i % palette.length]}" title="占本月合计 ${percentText(share)}"></div></div>`;
+      const cost = p.costCny;
+      const native = (p.currency && p.currency !== 'CNY')
+        ? `（${p.currency === 'USD' ? '$' : ''}${money(p.cost)}）` : '';
+      const pendingModels = (p.unpricedModels || []).filter(m => !isIgnoredPrice(m));
+      const ignoredModels = (p.unpricedModels || []).filter(isIgnoredPrice);
+      const unpriced = (pendingModels.length
+        ? `<span class="qalert" title="${esc(pendingModels.join(', '))}">未定价：${esc(pendingModels.join(', '))}</span>` : '') +
+        (ignoredModels.length ? `<span title="${esc(ignoredModels.join(', '))}">部分用量未计价</span>` : '');
+      const payback = (p.payback != null) ? `<span>已回本 ${p.payback} 倍</span>` : '';
+      const warnStatus = quota > 0
+        ? (over ? '<span class="qalert">⚠ 超过预警线</span>' : `<span>距预警线 ${fmt(p.warnThreshold - p.used)}</span>`)
+        : '';
+      const usedText = quota > 0 ? `${fmt(p.used)} / ${fmt(quota)}（${percentText(rawPct)}）` : `${fmt(p.used)} · 占合计 ${percentText(share)}`;
+      return `<div class="prov"><div class="label">${esc(p.plan || p.label)} — 已用 ${usedText}</div>` +
+        bar +
+        `<div class="qmeta"><span>${esc(p.label)} ${pendingModels.length && !Number(cost) ? '未定价' : `¥${money(cost)}${native}${pendingModels.length ? '（部分未定价）' : ''}`} · 请求 ${p.requests || 0} 次</span>` +
+        `<span>${payback}${warnStatus}${unpriced}</span></div></div>`;
+    }).join('');
+    document.getElementById('quota').innerHTML =
+      `<div class="label">本月模型额度与用量 · ${esc(q.month)}（本地日志推算）</div>` +
+      rows +
+      (q.runway
+        ? `<div class="qmeta" style="margin-top:4px"><span>按本月前 ${q.runway.dayOfMonth} 天均速 ${fmt(q.runway.avgPerDay)}/天，预计月底 ${fmt(q.runway.projectedUsed)}` +
+          (q.runway.daysToQuota !== null && q.runway.daysToQuota !== undefined ? ` · 约 ${q.runway.daysToQuota} 天后触顶` : '') +
+          `</span></div>`
+        : '');
+  }
+
+  if (window.__renderHeatmap) window.__renderHeatmap(DATA);
+  window.__tmModelAliases = (DATA.ui && DATA.ui.aliases) || {};
+  document.getElementById('byModel').innerHTML = table(DATA.byModel, '模型');
+
+  // 按工具：仅当存在多个工具时展示，否则与首页总量重复
+  (function(){
+    const tools = Object.keys(DATA.byTool || {});
+    const wrap = document.getElementById('byToolWrap');
+    if (tools.length > 1) {
+      wrap.hidden = false;
+      document.getElementById('byTool').innerHTML = table(DATA.byTool, '工具');
+    } else {
+      wrap.hidden = true;
+    }
+  })();
+
+  // 9router 路由用量（独立口径，避免与 CLI 日志重复统计）
+  (function(){
+    const el = document.getElementById('router');
+    const r = DATA.router;
+    if (!r || !r.available) {
+      const msg = r && r.error ? esc(String(r.error)) : '服务未运行或数据库不可读';
+      el.innerHTML = `<div class="router-empty">未检测到 9router 数据：${msg}</div>`;
+      return;
+    }
+    try {
+      const t = r.totals || {};
+      const num = n => { const v = Number(n); return Number.isFinite(v) ? v.toLocaleString() : '0'; };
+      const money = n => { const v = Number(n); return '¥' + (Number.isFinite(v) ? v : 0).toFixed(2); };
+      const totalTokens = (Number(t.promptTokens) || 0) + (Number(t.completionTokens) || 0);
+      const cachedTokens = Number(t.cachedTokens) || 0;
+      const totalCacheRate = totalTokens > 0 ? clampPercent(cachedTokens / totalTokens * 100, null) : null;
+      const byProv = (Array.isArray(r.byProvider) ? r.byProvider : []).slice().sort((a,b)=>(Number(b.tokens)||0)-(Number(a.tokens)||0));
+      const byModel = (Array.isArray(r.byModel) ? r.byModel : []).slice().sort((a,b)=>(Number(b.tokens)||0)-(Number(a.tokens)||0));
+      const aliases = (DATA.ui && DATA.ui.aliases && typeof DATA.ui.aliases === 'object') ? DATA.ui.aliases : {};
+      const splitName = name => {
+        const raw = String(name || '').trim();
+        const at = raw.lastIndexOf(' @ ');
+        return at > 0 ? { raw, model: raw.slice(0, at), provider: raw.slice(at + 3) } : { raw, model: raw, provider: '未标注供应商' };
+      };
+      const aliasName = (raw, model) => aliases[raw] || aliases[model] || model;
+      const daily = (Array.isArray(r.daily) ? r.daily : []).slice().sort((a,b)=>String(a.date||'').localeCompare(String(b.date||'')));
+      const firstDate = daily.length ? String(daily[0].date || '') : '';
+      const lastDate = daily.length ? String(daily[daily.length - 1].date || '') : '';
+      const rangeText = firstDate && lastDate ? (firstDate === lastDate ? firstDate : `${firstDate} 至 ${lastDate}`) : '暂无可用日期';
+      const modelLimit = Math.min(10, byModel.length);
+      const providerRows = byProv.length ? byProv.map(p => {
+        const tokens = Number(p.tokens) || 0;
+        const share = clampPercent(totalTokens > 0 ? tokens / totalTokens * 100 : 0);
+        const cost = Number(p.cost) || 0;
+        return `<div class="router-provider-row" title="${esc(p.name || '')}"><div class="router-provider-name">${esc(p.name || '未标注供应商')}<small>${num(p.requests)} 次请求 · ${fmt(tokens)} Tokens</small></div><div class="router-provider-track-wrap"><div class="router-provider-track"><span style="width:${percentCss(share)}%"></span></div></div><div class="router-provider-share">${percentText(share)}<small>占 Tokens</small></div><div class="router-provider-share">${num(p.requests)}<small>请求</small></div><div class="router-provider-value">${money(cost)}</div></div>`;
+      }).join('') : '<div class="router-empty">暂无供应商明细</div>';
+      const modelRows = byModel.slice(0, 10).map(m => {
+        const parts = splitName(m.name);
+        const tokens = Number(m.tokens) || 0;
+        const share = clampPercent(totalTokens > 0 ? tokens / totalTokens * 100 : 0);
+        const cached = Number(m.cachedTokens) || 0;
+        const cacheRate = tokens > 0 ? clampPercent(cached / tokens * 100, null) : null;
+        const cost = Number(m.cost) || 0;
+        const zeroCost = cost <= 0 && tokens > 0;
+        const status = zeroCost ? '0 元：免费/未配置' : '已计价';
+        return `<tr title="${esc(parts.raw)}"><td><div class="router-model-name">${esc(aliasName(parts.raw, parts.model))}</div><div class="router-model-provider">供应商 · ${esc(parts.provider)}</div></td><td><div class="router-model-share"><i><span style="width:${percentCss(share)}%"></span></i><small>${percentText(share)}</small></div></td><td>${num(m.requests)}</td><td>${fmt(tokens)}</td><td>${cacheRate == null ? '—' : percentText(cacheRate)}</td><td class="router-cost"><span class="router-cost-value">${money(cost)}</span><span class="router-cost-status${zeroCost ? ' pending' : ''}" title="${zeroCost ? '9router 返回 0 元，可能是免费额度或未配置单价，需结合路由配置确认' : '已有可用计费数据'}">${status}</span></td></tr>`;
+      }).join('');
+      const restText = byModel.length > modelLimit ? ` · 其余 ${byModel.length - modelLimit} 个模型未展开` : '';
+      const cacheText = totalCacheRate == null ? '—' : totalCacheRate.toFixed(1) + '%';
+      el.innerHTML = `<div class="router-shell"><div class="router-head"><div><div class="router-kicker">独立口径 · 不并入主 Token 总量 · 数据来自 9router 本地数据库</div><div class="router-range">数据范围：${esc(rangeText)} · 本次读取：${esc(DATA.generatedAt || '暂无')}</div></div><div class="router-badges"><span class="router-badge">供应商 ${byProv.length}</span><span class="router-badge">模型 ${byModel.length}</span></div></div>` +
+        `<div class="router-summary-grid"><div class="router-metric"><div class="label">路由总请求</div><div class="value">${num(t.requests)}</div><div class="hint">所有接入供应商合计</div></div><div class="router-metric"><div class="label">路由总 Tokens</div><div class="value">${fmt(totalTokens)}</div><div class="hint">输入 ${fmt(t.promptTokens)} · 输出 ${fmt(t.completionTokens)}</div></div><div class="router-metric"><div class="label">路由计费合计</div><div class="value">${money(t.cost)}</div><div class="hint">按 9router 人民币计费口径</div></div><div class="router-metric"><div class="label">缓存读取占比</div><div class="value">${cacheText}</div><div class="hint">缓存读取 ${fmt(cachedTokens)}</div></div></div>` +
+        `<section class="router-section"><div class="router-section-head"><b>供应商分布</b><span>${byProv.length ? `按 Tokens 占比 · ${byProv.length} 个供应商` : '暂无数据'}</span></div><div class="router-provider-head"><span>供应商</span><span>Tokens 占比</span><span>占比</span><span>请求</span><span>费用</span></div>${providerRows}</section>` +
+        `<section class="router-section"><div class="router-section-head"><b>按模型 Top ${modelLimit || 0}</b><span>按 Tokens 排序${restText}</span></div><div class="router-model-table-wrap"><table class="router-model-table"><tr><th>模型 / 供应商</th><th>Tokens 占比</th><th>请求</th><th>Tokens</th><th>缓存</th><th>费用</th></tr>${modelRows || '<tr><td colspan="6" class="router-empty">暂无模型明细</td></tr>'}</table></div></section>` +
+        `<div class="router-footnote">该数据独立于 Kimi CLI 日志统计，两者不合并以避免重复计数。费用为 0 的模型已明确标记为“免费/未配置”，请结合 9router 价格配置确认，不将其直接理解为已核实的免费模型。</div></div>`;
+    } catch (e) {
+      el.innerHTML = `<div class="router-empty">9router 数据渲染失败：${esc(e.message)}</div>`;
+    }
+  })();
+
+  // 会话表：显示标题和项目，而不是原始 ID
+  (function(){
+    const meta = DATA.sessionMeta || {};
+    const rows = Object.entries(DATA.bySession || {}).sort((a,b)=>b[1].totalTokens-a[1].totalTokens);
+    if (!rows.length) { document.getElementById('bySession').innerHTML = '<div class="card">暂无数据</div>'; return; }
+    const shortProj = p => p ? esc(p.split(/[\\/]/).filter(Boolean).pop()) : '<span style="color:var(--dim)">—</span>';
+    const shortTitle = t => {
+      t = (t || '').replace(/\s+/g, ' ').trim();
+      return t ? esc(t.length > 42 ? t.slice(0, 42) + '…' : t) : '';
+    };
+    document.getElementById('bySession').innerHTML =
+      `<div class="session-rank-grid">` + rows.map(([k,r],i) => {
+        const m = meta[k] || {};
+        const fullTitle = (m.title || k || '').replace(/\s+/g, ' ').trim();
+        const title = fullTitle.length > 86 ? fullTitle.slice(0, 86) + '…' : fullTitle;
+        const project = m.project ? m.project.split(/[\\/]/).filter(Boolean).pop() : '未关联项目';
+        const rate = r.cacheTracked === false || r.cacheHitRate == null ? '—' : r.cacheHitRate + '%';
+        return `<article class="session-rank-card sess" data-sid="${esc(k)}" data-title="${esc(m.title || '')}" title="${esc(fullTitle)}"><div class="session-rank-head"><span class="session-rank-num">${String(i+1).padStart(2,'0')}</span><span class="session-rank-title">${esc(title)}</span></div><span class="session-rank-project" title="${esc(m.project || '')}">${esc(project)}</span><div class="session-rank-meta"><span>Tokens <b>${fmt(r.totalTokens)}</b></span><span>请求 <b>${fmt(r.requests)}</b></span><span>缓存 <b>${esc(rate)}</b></span></div><div class="session-rank-detail">输入 ${fmt(r.input)} · 输出 ${fmt(r.output)} · 缓存读取 ${fmt(r.cacheRead)}</div></article>`;
+      }).join('') + '</div>';
+    bindSessionRows();
+  })();
+function bindSessionRows(){
+  const container=document.getElementById('bySession');
+  if(!container||container.dataset.sessionBound==='true')return;
+  container.dataset.sessionBound='true';
+  container.addEventListener('click',event=>{
+    const card=event.target.closest('.session-rank-card.sess');
+    if(!card||!container.contains(card))return;
+    const id=card.dataset.sid, title=card.dataset.title||id, dialog=document.getElementById('sessDlg'), body=document.getElementById('sessBody');
+    document.getElementById('sessTitle').textContent=title?`${title}（${id}）`:id;
+    body.innerHTML='<div class="card">读取最近请求…</div>';
+    if(dialog.showModal)dialog.showModal();else dialog.setAttribute('open','');
+    const renderDetails=async limit=>{
+      try{
+        const r=await fetch('/api/session?id='+encodeURIComponent(id)+'&limit='+limit),payload=await r.json();
+        const list=Array.isArray(payload)?payload:(payload.items||[]),total=Number(payload.total??list.length),shown=Number(payload.shown??list.length);
+        if(!list.length){body.innerHTML='<div class="card">该会话没有可显示的请求明细。</div>';return}
+        const more=payload.hasMore?`<button type="button" class="session-detail-more" data-session-all>查看全部 ${fmt(total)} 条</button>`:'';
+        const maxTokens=Math.max(1,...list.map(x=>(Number(x.input)||0)+(Number(x.output)||0)+(Number(x.cacheRead)||0)));
+        const timeline=`<div class="session-timeline" title="每根柱代表一次请求的输入、输出与缓存读取合计；悬停查看详情">${list.map(x=>{const totalTokens=(Number(x.input)||0)+(Number(x.output)||0)+(Number(x.cacheRead)||0);const h=Math.max(4,Math.min(100,Math.round(100*totalTokens/maxTokens)));return `<i style="--h:${h}%" title="${esc(x.time)} · ${esc(x.model)} · ${fmt(totalTokens)} Tokens"></i>`}).join('')}</div>`;
+        body.innerHTML=`<div class="session-detail-summary">显示最近 <b>${fmt(shown)}</b> 条 · 共 <b>${fmt(total)}</b> 条${payload.latestAt?` · 最新 ${esc(payload.latestAt)}`:''}${more}</div>`+timeline+`<table><tr><th>时间</th><th>模型</th><th>输入</th><th>输出</th><th>缓存读取</th></tr>`+list.map(x=>`<tr><td class="mono">${esc(x.time)}</td><td class="mono">${esc(x.model)}</td><td>${fmt(x.input)}</td><td>${fmt(x.output)}</td><td>${fmt(x.cacheRead)}</td></tr>`).join('')+'</table>';
+        const moreButton=body.querySelector('[data-session-all]');if(moreButton)moreButton.onclick=event=>{event.stopPropagation();renderDetails(200)};
+        fetch('/api/session-analysis?id='+encodeURIComponent(id),{cache:'no-store'}).then(x=>x.ok?x.json():null).then(analysis=>{if(!analysis||!Array.isArray(analysis.causes)||!analysis.causes.length)return;const box=document.createElement('div');box.className='analysis-detail';box.innerHTML='<b>可能的消耗原因</b>：'+analysis.causes.slice(0,5).map(c=>esc(c.detail||'异常请求')).join('；');body.insertBefore(box,body.firstChild)}).catch(()=>{});
+      }catch(e){body.innerHTML='<div class="card">读取失败：'+esc(e.message)+'</div>'}
+    };
+    renderDetails(20);
+  });
+}
+}
+
+document.getElementById('btnRefresh').onclick = () => load(true);
+
+// 主题切换（记住选择）
+const themeSel = document.getElementById('themeSel');
+const themeAliases = { violet:'nebula', cyan:'cyberpunk', light:'classic', gold:'crystal', green:'terminal', amber:'synthwave', synthwave:'crystal', terminal:'abyss' };
+const availableThemes = new Set(['classic','cyberpunk','aurora','crystal','nebula','abyss']);
+function applyTheme(t) { t = themeAliases[t] || t; if (!availableThemes.has(t)) t = 'classic'; document.body.dataset.theme = t; themeSel.value = t; localStorage.setItem('tm-theme-v2', t); }
+themeSel.onchange = () => applyTheme(themeSel.value);
+applyTheme(new URLSearchParams(location.search).get('theme') || localStorage.getItem('tm-theme-v2') || 'classic');
+
+  // Token 消耗热力图（按天 / 按时段 / 按模型 / 按项目）
+  (function(){
+    let DATA = null;
+    let hm = {};
+    let UI = {};
+    let days = [];
+    let maxDays = 182;
+    let mode = 'day';
+    let stick = true;
+    let selection = null;
+
+    const box = document.getElementById('heatmap');
+    const body = document.getElementById('hmBody');
+    const stats = document.getElementById('hmStats');
+    const streakEl = document.getElementById('hmStreak');
+    const hintEl = document.getElementById('hmHint');
+    const latestBtn = document.getElementById('hmLatest');
+    const tip = document.getElementById('hmTip');
+    const detail = document.getElementById('hmDetail');
+    const detailTitle = document.getElementById('hmDetailTitle');
+    const detailBody = document.getElementById('hmDetailBody');
+    const tabs = Array.from(document.querySelectorAll('[data-hm]'));
+    const WD = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+
+    const num = n => { const v = Number(n); return Number.isFinite(v) ? v : 0; };
+    const money2 = n => { const v = Number(n); return (Number.isFinite(v) ? v : 0).toFixed(2); };
+    const alias = name => {
+      name = String(name || '');
+      if (!name) return '';
+      const A = (UI.aliases && typeof UI.aliases === 'object') ? UI.aliases : {};
+      if (A[name]) return A[name];
+      let best = '';
+      for (const k of Object.keys(A)) {
+        if (k && name.indexOf(k) === 0 && k.length > best.length) best = k;
+      }
+      if (best) return A[best];
+      if (/^[A-Za-z]:[\\/]/.test(name)) {
+        const parts = name.split(/[\\/]/).filter(Boolean);
+        return parts.length ? parts[parts.length - 1] : name;
+      }
+      return name;
+    };
+    const matrixWindow = () => {
+      const n = Number(UI.matrixDays);
+      return Number.isFinite(n) ? Math.max(14, Math.min(366, n)) : 90;
+    };
+    const thresholds = values => {
+      const a = values.map(num).filter(v => v > 0).sort((x, y) => x - y);
+      if (!a.length) return [1, 1, 1, 1];
+      const q = p => a[Math.min(a.length - 1, Math.max(0, Math.floor(p * (a.length - 1))))];
+      return [q(.25), q(.5), q(.75), q(.9)];
+    };
+    const level = (v, t) => {
+      v = num(v);
+      if (!v) return 0;
+      return v <= t[0] ? 1 : v <= t[1] ? 2 : v <= t[2] ? 3 : v <= t[3] ? 4 : 5;
+    };
+    const cellBtn = (l, attrs, note) =>
+      `<button class="hm-cell${note ? ' has-note' : ''}" ${attrs}><i class="hm-ink${l ? ' l' + l : ''}"></i></button>`;
+    // 与日历色阶同语义：低消耗蓝 → 高消耗红
+    const heatColor = ratio => {
+      const t = Math.max(0, Math.min(1, ratio));
+      const c = [58, 160, 255].map((v, k) => Math.round(v + ([255, 77, 109][k] - v) * t));
+      return `rgb(${c.join(',')})`;
+    };
+
+    function applyConfig() {
+      const cell = Object.assign({ visual: 18, hit: 24, gap: 5, row: 36 }, UI.cell || {});
+      box.style.setProperty('--hm-hit', (Number(cell.hit) || 24) + 'px');
+      box.style.setProperty('--hm-visual', (Number(cell.visual) || 18) + 'px');
+      box.style.setProperty('--hm-gap', (Number(cell.gap) || 5) + 'px');
+      box.style.setProperty('--hm-row', (Number(cell.row) || 36) + 'px');
+      maxDays = Math.max(14, Math.min(366, Number(UI.defaultDays) || 182));
+    }
+
+    function calTarget() {
+      // 右对齐锁定目标是日历右缘（侧栏时段图不参与"锁定最新时间"）
+      const max = Math.max(0, body.scrollWidth - body.clientWidth);
+      const wrap = body.querySelector('.hm-daywrap');
+      if (!wrap) return max;
+      return Math.max(0, Math.min(max, wrap.offsetLeft + wrap.offsetWidth + 24 - body.clientWidth));
+    }
+
+    function afterRender(prevScroll) {
+      const target = stick ? calTarget() : prevScroll;
+      body.scrollLeft = target;
+      requestAnimationFrame(() => { if (stick) body.scrollLeft = calTarget(); });
+      latestBtn.hidden = stick;
+    }
+
+    function renderSide() {
+      const n = Math.max(5, Math.min(60, Number(UI.barDays) || 14));
+      const barDays = days.slice(-n);
+      let maxV = 0;
+      barDays.forEach(d => { const v = num(d.tokens); if (v > maxV) maxV = v; });
+      maxV = Math.max(1, maxV);
+      const reference = percentile90(barDays.map(d => d.tokens)) || maxV;
+      let peakDay = null;
+      barDays.forEach(d => { if (!peakDay || num(d.tokens) > num(peakDay.tokens)) peakDay = d; });
+      const columns = `repeat(${barDays.length},minmax(0,1fr))`;
+      const labelStride = Math.max(1, Math.ceil(barDays.length / 14));
+      const bars = barDays.map(d => {
+        const v = Math.max(0, num(d.tokens));
+        const requests = Math.max(0, num(d.requests));
+        const h = barHeightPercent(v, reference);
+        const isPeak = peakDay && d.day === peakDay.day && v > 0;
+        const isOverRef = v > reference;
+        const classes = [isPeak && 'peak', isOverRef && 'over-ref'].filter(Boolean).join(' ');
+        const style = v > 0 ? `height:${percentCss(h)}%;${isPeak || isOverRef ? '' : `background:${heatColor(clampPercent(v / maxV))}`}` : '';
+        return `<button class="hm-cell hm-bar" data-day="${esc(d.day)}" data-tokens="${v}" data-requests="${requests}" data-cost="${num(d.costCny)}" data-model="${esc(d.mainModel || '')}" title="${esc(d.day)} · ${fmt(v)} tokens · ${fmt(requests)} 次请求 · 费用 ${money(num(d.costCny))} 元 · ${esc(d.mainModel || '无模型记录')}" aria-label="${esc(d.day)}，${fmt(v)} tokens，${fmt(requests)} 次请求">` +
+          (v > 0 ? `<i class="${classes}" style="${style}"></i>` : '') + `</button>`;
+      });
+      const labels = barDays.map((d, i) => {
+        const dt = new Date(d.day + 'T00:00:00');
+        const label = i % labelStride === 0 || i === barDays.length - 1 ? `${dt.getMonth() + 1}/${dt.getDate()}` : '';
+        return `<span title="${esc(d.day)}">${label}</span>`;
+      });
+      const barBlock =
+        `<h3>最近 ${barDays.length} 天用量</h3>` +
+        `<div class="hm-bars" style="grid-template-columns:${columns}" title="活跃日 P90 参考 ${fmt(reference)} tokens；柱高平滑压缩且封顶 92%，▲表示超过参考；实际值见提示与明细">${bars.join('')}</div>` +
+        `<div class="hm-barlabels" style="grid-template-columns:${columns}">${labels.join('')}</div>` +
+        (peakDay ? `<div class="hm-hour-note">活跃日 P90 参考：${fmt(reference)} tokens · 柱高封顶 92%，▲表示超参考 · 区间峰值：${peakDay.day} · ${fmt(peakDay.tokens)} tokens · 点击柱子查看当天明细</div>` : '');
+      const avgDays = days.slice(-8, -1);
+      const avg = avgDays.length ? avgDays.reduce((s, d) => s + num(d.tokens), 0) / avgDays.length : 0;
+      const y = days[days.length - 2], y2 = days[days.length - 3];
+      let deltaVal = '<small>无对比</small>';
+      if (y && y2 && num(y2.tokens) > 0) {
+        const cur = num(y.tokens), prev = num(y2.tokens);
+        const delta = (cur - prev) / prev * 100;
+        const color = delta >= 0 ? '#ff7b72' : '#3fb950';
+        const title = `前日 ${fmt(prev)} → 昨日 ${fmt(cur)}；基数较小时百分比波动大`;
+        deltaVal = delta >= 1000
+          ? `<span style="color:${color}" title="${title}">↑×${Math.max(1, Math.round(cur / prev))}</span>`
+          : `<span style="color:${color}" title="${title}">${delta >= 0 ? '↑' : '↓'}${Math.abs(delta).toFixed(1)}%</span>`;
+      }
+      stats.innerHTML = `<span>近 7 天日均 <b>${fmt(avg)}</b></span><span>昨日较前日 <b>${deltaVal}</b></span>`;
+      return `<div class="hm-side">${barBlock}</div>`;
+    }
+
+    function renderDay() {
+      const prev = body.scrollLeft;
+      if (!days.length) { body.innerHTML = '<div class="hm-empty">暂无数据</div>'; stats.textContent = ''; streakEl.textContent = ''; return; }
+      const first = new Date(days[0].day + 'T00:00:00');
+      const pad = (first.getDay() + 6) % 7;
+      const t = thresholds(days.map(d => d.tokens));
+      const weeks = Math.ceil((pad + days.length) / 7);
+      const labels = new Array(weeks).fill('');
+      let lastMonth = -1;
+      const cells = [];
+      for (let i = 0; i < pad; i++) cells.push('<span class="hm-cell off"></span>');
+      days.forEach((d, i) => {
+        const dt = new Date(d.day + 'T00:00:00');
+        if (dt.getMonth() !== lastMonth) {
+          labels[Math.floor((pad + i) / 7)] = `${dt.getMonth() + 1}月`;
+          lastMonth = dt.getMonth();
+        }
+        const v = num(d.tokens);
+        cells.push(cellBtn(level(v, t),
+          `data-day="${esc(d.day)}" data-tokens="${v}" data-cost="${num(d.costCny)}" data-model="${esc(d.mainModel || '')}" data-note="${esc(d.note || '')}" aria-label="${esc(d.day)}"`,
+          !!d.note));
+      });
+      body.innerHTML =
+        `<div class="hm-split">` +
+          `<div class="hm-daywrap">` +
+            `<div class="hm-weekdays">${WD.map((w, i) => `<span>${i % 2 === 0 ? w[1] : ''}</span>`).join('')}</div>` +
+            `<div class="hm-daymain">` +
+              `<div class="hm-months" style="grid-template-columns:repeat(${weeks},var(--hm-hit))">${labels.map(x => `<span>${x}</span>`).join('')}</div>` +
+              `<div class="hm-grid hm-days">${cells.join('')}</div>` +
+            `</div>` +
+          `</div>` +
+          renderSide() +
+        `</div>`;
+      let peak = days[0];
+      for (const d of days) if (num(d.tokens) > num(peak.tokens)) peak = d;
+      let streak = 0;
+      for (let i = days.length - 1; i >= 0; i--) { if (num(days[i].tokens) > 0) streak++; else break; }
+      streakEl.textContent = `连续活跃 ${streak} 天 · 峰值 ${peak.day} ${fmt(peak.tokens)}`;
+      afterRender(prev);
+    }
+
+    function renderRank(rows, kind) {
+      body.scrollLeft = 0;
+      latestBtn.hidden = true;
+      stick = true;
+      if (!rows.length || !days.length) { body.innerHTML = '<div class="hm-empty">暂无数据</div>'; stats.textContent = ''; streakEl.textContent = ''; return; }
+      const md = Math.min(matrixWindow(), days.length);
+      const mdDays = days.slice(-md);
+      // 同显示名（别名/路径尾段一致）合并为一行；完整原始名保留在悬浮提示与下钻筛选里
+      const merged = new Map();
+      rows.forEach(r => {
+        const disp = alias(r.name) || r.name;
+        const values = (r.values || []).slice(-md);
+        const costs = (r.costs || []).slice(-md);
+        let m = merged.get(disp);
+        if (!m) { m = { name: disp, raws: [], values: [], costs: [] }; merged.set(disp, m); }
+        m.raws.push(r.name);
+        values.forEach((v, i) => { m.values[i] = (m.values[i] || 0) + num(v); });
+        costs.forEach((v, i) => { m.costs[i] = (m.costs[i] || 0) + num(v); });
+      });
+      const items = Array.from(merged.values()).map(m => {
+        const total = m.values.reduce((s, v) => s + v, 0);
+        const cost = m.costs.reduce((s, v) => s + v, 0);
+        const active = m.values.filter(v => v > 0).length;
+        return { name: m.name, raws: m.raws, values: m.values, total, cost, active };
+      }).sort((a, b) => b.total - a.total);
+      const grand = items.reduce((s, r) => s + r.total, 0);
+      const maxTotal = Math.max(1, items.length ? items[0].total : 1);
+      // 峰值口径与日历视图一致：当日总消耗最大值
+      let peak = 0, peakDay = '';
+      mdDays.forEach((d, i) => {
+        const daySum = items.reduce((s, r) => s + (r.values[i] || 0), 0);
+        if (daySum > peak) { peak = daySum; peakDay = d.day; }
+      });
+      const top = items.slice(0, 12);
+      const rest = items.slice(12);
+      const rowHtml = (r, i, isRest) => {
+        const total = Math.max(0, Number(r.total) || 0);
+        const pct = clampPercent(grand > 0 ? 100 * total / grand : 0);
+        const logRatio = maxTotal > 0 ? Math.log10(1 + total) / Math.log10(1 + maxTotal) : 0;
+        const w = clampPercent(Math.max(total > 0 ? 1 : 0, 100 * logRatio));
+        const raws = (r.raws && r.raws.length ? r.raws : [r.name]);
+        const attrs = isRest ? '' : `data-dimension="${kind}" data-value="${esc(raws.join('||'))}" data-tokens="${r.total}" data-cost="${r.cost}" data-active="${r.active}" data-label="${esc(r.name)}"`;
+        const barStyle = (!isRest && i === 0)
+          ? `style="width:${percentCss(w)}%"`
+          : `style="width:${percentCss(w)}%;background:${heatColor(clampPercent(total / maxTotal))}"`;
+        return `<button class="rank-row${isRest ? ' rest' : ''}" ${attrs} title="${esc(raws.join('\n'))}">` +
+          `<span class="rank-idx">${isRest ? '…' : i + 1}</span>` +
+          `<span class="rank-name">${esc(r.name)}</span>` +
+          `<span class="rank-track"><span class="rank-bar${!isRest && i === 0 ? ' peak' : ''}" ${barStyle}></span></span>` +
+          `<span class="rank-val"><b>${fmt(r.total)}</b><em>${percentText(pct)}</em><span>¥${money2(r.cost)}</span></span>` +
+        `</button>`;
+      };
+      let html = '<div class="hm-rank">' +
+        `<div class="rank-head"><span></span><span>${kind === 'model' ? '模型' : '项目'}</span><span>消耗分布（对数刻度）</span>` +
+        `<span class="rh-val"><span>Tokens</span><span>占比</span><span class="rh-cost" title="费用口径：仅计 Kimi Code 通道、且已配置价格的模型，按窗口逐日累加；未定价模型与其他工具通道不计入">费用</span></span></div>`;
+      top.forEach((r, i) => { html += rowHtml(r, i, false); });
+      if (rest.length) {
+        const restTotal = rest.reduce((s, r) => s + r.total, 0);
+        const restCost = rest.reduce((s, r) => s + r.cost, 0);
+        html += rowHtml({ name: `其他 ${rest.length} 项`, total: restTotal, cost: restCost, raws: [] }, top.length, true);
+      }
+      html += '</div>';
+      body.innerHTML = html;
+      const active = new Set();
+      items.forEach(r => {
+        r.values.forEach((v, i) => {
+          if (num(v) > 0 && mdDays[i]) active.add(mdDays[i].day);
+        });
+      });
+      stats.innerHTML =
+        `<span title="全部模型与项目合计">总计 <b>${fmt(grand)}</b></span><span>活跃 <b>${active.size}</b> 天</span>` +
+        `<span title="当日总消耗最大值，与日历视图口径一致">峰值 <b>${fmt(peak)}</b>${peakDay ? ` · ${peakDay}` : ''}</span>`;
+      streakEl.textContent = `近 ${md} 天 · ${items.length} 个${kind === 'model' ? '模型' : '项目'}${merged.size < rows.length ? '（同名已合并）' : ''}`;
+    }
+
+    function render() {
+      if (mode === 'model') renderRank(Array.isArray(hm.modelRows) ? hm.modelRows : [], 'model');
+      else if (mode === 'project') renderRank(Array.isArray(hm.projectRows) ? hm.projectRows : [], 'project');
+      else renderDay();
+    }
+
+    function placeTip(e, html) {
+      tip.innerHTML = html;
+      tip.style.display = 'block';
+      const x = Math.min(window.innerWidth - 320, e.clientX + 14);
+      const y = Math.min(window.innerHeight - 140, e.clientY + 14);
+      tip.style.left = Math.max(8, x) + 'px';
+      tip.style.top = Math.max(8, y) + 'px';
+    }
+
+    function showTip(e) {
+      const row = e.target.closest('.rank-row[data-value]');
+      if (row) {
+        const raws = (row.dataset.value || '').split('||').filter(Boolean);
+        placeTip(e, `<b>${esc(row.dataset.label)}</b><div class="full">${raws.length ? raws.map(x => esc(x)).join('<br>') : esc(row.dataset.label)}</div>` +
+          `${fmt(row.dataset.tokens)} tokens · ¥${money2(row.dataset.cost)}<br>活跃 ${row.dataset.active} 天 · 点击查看明细`);
+        return;
+      }
+      const c = e.target.closest('.hm-cell');
+      if (!c || c.classList.contains('off')) { tip.style.display = 'none'; return; }
+      let html = '';
+      if (c.dataset.day) {
+        const d = c.dataset.day;
+        const dt = new Date(d + 'T00:00:00');
+        html = `<b>${d} ${WD[(dt.getDay() + 6) % 7]}</b><br>Tokens ${fmt(c.dataset.tokens)} · ¥${money2(c.dataset.cost)}`;
+        if (c.dataset.requests !== undefined) html += `<br>请求 ${fmt(c.dataset.requests)} 次`;
+        if (c.dataset.model) html += `<div class="full">${esc(c.dataset.model)}</div>`;
+        if (c.dataset.note) html += `<br>备注：${esc(c.dataset.note)}`;
+        html += `<br><span style="color:var(--dim)">点击查看当天明细</span>`;
+      } else {
+        html = `<b>${esc(c.dataset.hour || '')}</b><br>${fmt(c.dataset.tokens)} tokens`;
+      }
+      placeTip(e, html);
+    }
+
+    async function fetchDetail(url, sel) {
+      const deadline = Date.now() + 90000;
+      while (selection === sel) {
+        const r = await fetch(url, { cache: 'no-store' });
+        const data = await r.json();
+        if (r.ok) return data;
+        if (r.status !== 503 || !data.scanPending || Date.now() >= deadline) throw new Error(data.error || `服务返回 ${r.status}`);
+        detailBody.textContent = '首次扫描进行中，完成后自动显示明细…';
+        await new Promise(resolve => setTimeout(resolve, 1500));
+      }
+      return null;
+    }
+
+    async function openDetail(sel) {
+      selection = sel;
+      tip.style.display = 'none';
+      detail.classList.add('open');
+      detailTitle.textContent = `${sel.date}${sel.value ? ' · ' + alias(sel.value) : ''}`;
+      detailBody.innerHTML = '<div class="hm-empty">读取中…</div>';
+      hintEl.textContent = `已选择 ${sel.date}${sel.value ? ' · ' + alias(sel.value) : ''}，点击其他方块切换`;
+      try {
+        const q = new URLSearchParams({ date: sel.date });
+        if (sel.dimension && sel.value) q.set(sel.dimension, sel.value);
+        const d = await fetchDetail('/api/day?' + q, sel);
+        if (!d || selection !== sel) return;
+        if (d.error) throw new Error(d.error);
+        const rows = (d.sessions || []).slice(0, 5).map(s =>
+          `<tr><td class="mono" title="${esc(s.title || s.id)}">${esc(alias(s.title || s.id))}</td><td>${esc(alias(s.model || ''))}</td><td>${fmt(s.tokens)}</td><td>¥${money2(s.costCny)}</td></tr>`
+        ).join('');
+        detailBody.innerHTML =
+          `<div class="sum">Tokens <b>${fmt(d.tokens)}</b> · 费用 <b>¥${money2(d.costCny)}</b>` +
+          (d.mainModel ? ` · 主要模型 <b>${esc(alias(d.mainModel))}</b>` : '') + `</div>` +
+          `<div class="hm-note"><input id="hmNoteInput" maxlength="200" placeholder="给这一天加个备注，如：接入 DeepSeek" value="${esc(d.note || '')}"><button id="hmNoteSave">保存备注</button><span id="hmNoteMsg"></span></div>` +
+          (rows
+            ? `<table><tr><th>会话 Top 5</th><th>模型</th><th>Tokens</th><th>费用</th></tr>${rows}<tfoot><tr><td>合计（筛选范围）</td><td></td><td>${fmt(d.tokens)}</td><td>¥${money2(d.costCny)}</td></tr></tfoot></table>`
+            : '<div class="hm-empty">该日期没有会话明细</div>');
+        const saveBtn = document.getElementById('hmNoteSave');
+        if (saveBtn) saveBtn.onclick = async () => {
+          const input = document.getElementById('hmNoteInput');
+          const msg = document.getElementById('hmNoteMsg');
+          msg.textContent = '保存中…';
+          try {
+            const rr = await fetch('/api/notes', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ date: sel.date, note: input.value.trim() })
+            });
+            const jj = await rr.json();
+            if (!jj.ok) throw new Error(jj.error || '保存失败');
+            const day = (hm.days || []).find(x => x.day === sel.date);
+            if (day) day.note = jj.note || '';
+            msg.textContent = jj.note ? '已保存' : '已清除';
+            render();
+          } catch (err) {
+            msg.textContent = '保存失败：' + err.message;
+          }
+        };
+      } catch (e) {
+        if (selection !== sel) return;
+        detailBody.innerHTML = `<div class="hm-empty">读取失败：${esc(e.message)}。服务可能正在启动或扫描。 <button type="button" id="hmDetailRetry">重试</button></div>`;
+        document.getElementById('hmDetailRetry').onclick = () => openDetail(sel);
+      }
+    }
+
+    async function openRangeDetail(sel) {
+      selection = sel;
+      tip.style.display = 'none';
+      detail.classList.add('open');
+      const md = Math.min(matrixWindow(), days.length);
+      const disp = sel.label || alias(sel.value);
+      detailTitle.textContent = `${disp} · 近 ${md} 天`;
+      detailBody.innerHTML = '<div class="hm-empty">读取中…</div>';
+      hintEl.textContent = `已选择 ${disp}，点击其他条目切换`;
+      try {
+        const q = new URLSearchParams({ dimension: sel.dimension, value: sel.value, days: md });
+        const d = await fetchDetail('/api/range?' + q, sel);
+        if (!d || selection !== sel) return;
+        if (d.error) throw new Error(d.error);
+        const rows = (d.sessions || []).slice(0, 5).map(s =>
+          `<tr><td class="mono" title="${esc(s.title || s.id)}">${esc(alias(s.title || s.id))}</td><td>${esc(alias(s.model || ''))}</td><td>${fmt(s.tokens)}</td><td>¥${money2(s.costCny)}</td></tr>`
+        ).join('');
+        detailBody.innerHTML =
+          `<div class="sum">Tokens <b>${fmt(d.tokens)}</b> · 费用 <b>¥${money2(d.costCny)}</b> · ${sel.dimension === 'model' ? '按模型' : '按项目'}</div>` +
+          (rows
+            ? `<table><tr><th>会话 Top 5</th><th>模型</th><th>Tokens</th><th>费用</th></tr>${rows}<tfoot><tr><td>合计（筛选范围）</td><td></td><td>${fmt(d.tokens)}</td><td>¥${money2(d.costCny)}</td></tr></tfoot></table>`
+            : '<div class="hm-empty">该范围没有会话明细</div>') +
+          (d.topDays && d.topDays.length
+            ? `<div class="hint" style="margin-top:8px">峰值日期：${d.topDays[0].date} · ${fmt(d.topDays[0].tokens)} tokens</div>`
+            : '');
+      } catch (e) {
+        detailBody.innerHTML = `<div class="hm-empty">读取失败：${esc(e.message)}</div>`;
+      }
+    }
+
+    body.addEventListener('scroll', () => {
+      stick = Math.abs(body.scrollLeft - calTarget()) < 8;
+      latestBtn.hidden = stick;
+    });
+    body.addEventListener('mousemove', showTip);
+    body.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+    body.addEventListener('click', e => {
+      const row = e.target.closest('.rank-row[data-value]');
+      if (row) {
+        openRangeDetail({ dimension: row.dataset.dimension, value: row.dataset.value, label: row.dataset.label });
+        return;
+      }
+      const c = e.target.closest('.hm-cell[data-day]');
+      if (!c) return;
+      openDetail({
+        date: c.dataset.day,
+        dimension: c.dataset.dimension || '',
+        value: c.dataset.value || ''
+      });
+    });
+    latestBtn.onclick = () => { stick = true; body.scrollLeft = calTarget(); latestBtn.hidden = true; };
+    document.getElementById('hmDetailClose').onclick = () => {
+      detail.classList.remove('open');
+      hintEl.textContent = '点击方块查看当天明细';
+      selection = null;
+    };
+    tabs.forEach(btn => btn.onclick = () => {
+      mode = btn.dataset.hm;
+      tabs.forEach(b => b.classList.toggle('on', b === btn));
+      stick = true;
+      render();
+    });
+
+    window.__renderHeatmap = function (data) {
+      DATA = data || {};
+      hm = DATA.heatmap || {};
+      UI = Object.assign({ defaultDays: 182, cell: {}, aliases: {} }, DATA.ui || {});
+      applyConfig();
+      const all = Array.isArray(hm.days) ? hm.days : [];
+      days = all.slice(-maxDays);
+      render();
+      if (DATA.historyDays) streakEl.textContent += ` · 另存历史汇总 ${DATA.historyDays} 天（图表和明细仅含当前日志）`;
+    };
+  })();
+
+let autoRefreshTimer=null;
+function scheduleAutoRefresh(){
+  if(autoRefreshTimer)clearTimeout(autoRefreshTimer);
+  const current=window.__tmLastData||{};const delay=document.hidden?60000:(current.scanPending?5000:(current.anomaly&&current.anomaly.isAnomaly?10000:30000));
+  autoRefreshTimer=setTimeout(()=>{load(false).finally(scheduleAutoRefresh)},delay);
+}
+load(false).finally(scheduleAutoRefresh);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { load(false).finally(scheduleAutoRefresh); } else scheduleAutoRefresh(); });
+</script>
+</body>
+</html>
