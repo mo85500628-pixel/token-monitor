@@ -161,7 +161,7 @@ try {
         $source = Join-Path $root $name
         if (Test-Path -LiteralPath $source) { Copy-Item -LiteralPath $source -Destination (Join-Path $backup $name) }
     }
-    foreach ($name in @('MonitorServer.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1', 'monitor-sources.ps1', 'pricing-history.ps1', 'backup-management.ps1', 'heatmap-rollups.ps1', 'monitor-config.json', 'heatmap-config.json', 'heatmap-notes.json', 'router-usage.js')) {
+    foreach ($name in @('MonitorServer.ps1', 'monitor-runtime.ps1', 'monitor-worker-protocol.ps1', 'monitor-common.ps1', 'monitor-sources.ps1', 'pricing-history.ps1', 'backup-management.ps1', 'heatmap-rollups.ps1', 'monitor-config.json', 'heatmap-config.json', 'heatmap-notes.json', 'router-usage.js')) {
         $source = Join-Path $root $name
         if (Test-Path -LiteralPath $source) { Copy-Item -LiteralPath $source -Destination (Join-Path $stage $name) }
     }

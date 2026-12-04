@@ -16,7 +16,7 @@ test('隔离扫描、增量改写及安全重建预览', { timeout: 240000 }, ()
     assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}\n${r.error || ''}`);
   };
   try {
-    for (const name of ['MonitorServer.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1','monitor-sources.ps1','pricing-history.ps1','backup-management.ps1', 'heatmap-rollups.ps1', 'monitor-config.json', 'heatmap-config.json', 'heatmap-notes.json', 'router-usage.js','token-ledger.js', 'Rebuild-Preview.ps1']) {
+    for (const name of ['MonitorServer.ps1', 'monitor-worker-protocol.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1','monitor-sources.ps1','pricing-history.ps1','backup-management.ps1', 'heatmap-rollups.ps1', 'monitor-config.json', 'heatmap-config.json', 'heatmap-notes.json', 'router-usage.js','token-ledger.js', 'Rebuild-Preview.ps1']) {
       if (fs.existsSync(path.join(root, name))) fs.copyFileSync(path.join(root, name), path.join(app, name));
     }
     const testConfigPath=path.join(app,'monitor-config.json'),mirrorStore=path.join(temp,'backup-mirror'),testConfig=JSON.parse(fs.readFileSync(testConfigPath,'utf8'));testConfig.runtime.pricingHistoryMode='current';testConfig.runtime.backupRetention=3;testConfig.runtime.backupMirrorPath=mirrorStore;testConfig.runtime.rebuildPreviewRetention=1;testConfig.sources=testConfig.sources.filter(s=>s.id==='kimi-code');fs.writeFileSync(testConfigPath,JSON.stringify(testConfig));
@@ -46,7 +46,7 @@ test('隔离扫描、增量改写及安全重建预览', { timeout: 240000 }, ()
     assert.equal(rollupProfile().rebuilt,0); assert.equal(rollupProfile().reused,1); assert.equal(rollupProfile().globalCacheHit,true); assert.equal(rollupProfile().fullMerge,0);
     assert.deepEqual(secondData.heatmap,firstData.heatmap,'复用热力图汇总必须保持统计一致');
     const referenceApp=path.join(temp,'full-rebuild'),referenceOutput=path.join(referenceApp,'full.json'); fs.mkdirSync(referenceApp);
-    for(const name of ['MonitorServer.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1','monitor-sources.ps1','pricing-history.ps1','backup-management.ps1','heatmap-rollups.ps1','monitor-config.json','heatmap-config.json','heatmap-notes.json','router-usage.js','token-ledger.js']) fs.copyFileSync(path.join(app,name),path.join(referenceApp,name));
+    for(const name of ['MonitorServer.ps1', 'monitor-worker-protocol.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1','monitor-sources.ps1','pricing-history.ps1','backup-management.ps1','heatmap-rollups.ps1','monitor-config.json','heatmap-config.json','heatmap-notes.json','router-usage.js','token-ledger.js']) fs.copyFileSync(path.join(app,name),path.join(referenceApp,name));
     ps(path.join(referenceApp,'MonitorServer.ps1'),['-Port','18687','-ScanOutput',referenceOutput,'-OfflineScan']);
     const full=JSON.parse(fs.readFileSync(referenceOutput,'utf8')).data;
     for(const key of ['totals','todayTotals','estimatedCostCny','cacheSavingsCny','costByGroup','byTool','byModel','byProject','byDayAll','bySession','days','heatmap','quota','quality','providerPlugins']) assert.deepEqual(secondData[key],full[key],`增量缓存与全量重扫的 ${key} 不一致`);
@@ -156,7 +156,7 @@ test('隔离服务启动、慢扫描合并、失败恢复和并发请求', { tim
   const temp = fs.mkdtempSync(path.join(root, '.regression-server-'));
   const app = path.join(temp, 'app'), home = path.join(temp, 'home'), appdata = path.join(temp, 'appdata');
   fs.mkdirSync(app); fs.mkdirSync(home); fs.mkdirSync(appdata);
-  for (const name of ['MonitorServer.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1','monitor-sources.ps1','pricing-history.ps1','backup-management.ps1', 'heatmap-rollups.ps1', 'commit-recovery.ps1', 'monitor-config.json', 'monitor-ui.html', 'loading.html', 'heatmap-config.json', 'heatmap-notes.json', 'router-usage.js','token-ledger.js']) {
+  for (const name of ['MonitorServer.ps1', 'monitor-worker-protocol.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1','monitor-sources.ps1','pricing-history.ps1','backup-management.ps1', 'heatmap-rollups.ps1', 'commit-recovery.ps1', 'monitor-config.json', 'monitor-ui.html', 'loading.html', 'heatmap-config.json', 'heatmap-notes.json', 'router-usage.js','token-ledger.js']) {
     if (fs.existsSync(path.join(root, name))) fs.copyFileSync(path.join(root, name), path.join(app, name));
   }
   const testConfigPath=path.join(app,'monitor-config.json'),mirrorStore=path.join(temp,'backup-mirror'),testConfig=JSON.parse(fs.readFileSync(testConfigPath,'utf8'));testConfig.runtime.pricingHistoryMode='current';testConfig.runtime.backupRetention=3;testConfig.runtime.backupMirrorPath=mirrorStore;testConfig.runtime.sourceChangeWatchEnabled=true;testConfig.runtime.sourceInventoryReconcileSeconds=30;testConfig.runtime.staleDataWarningSeconds=120;testConfig.runtime.rebuildPreviewRetention=1;fs.writeFileSync(testConfigPath,JSON.stringify(testConfig));
@@ -170,6 +170,7 @@ test('隔离服务启动、慢扫描合并、失败恢复和并发请求', { tim
   fs.writeFileSync(scriptPath, Buffer.concat([Buffer.from([0xef,0xbb,0xbf]), Buffer.from(originalScript.replace(/^\ufeff/, '').replace(marker, marker + "\n        if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'fail-worker')) { exit 1 }\n        if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'slow-worker')) { Start-Sleep -Seconds 4 }").replace(bundleMove, "if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'bad-bundle')) { [IO.File]::WriteAllText($bundleTmp, '{bad') }\n            " + bundleMove), 'utf8')]));
   const { spawn } = require('node:child_process');
   const port = 18689;
+  if (await fetch('http://127.0.0.1:' + port + '/').then(() => true, () => false)) throw new Error('端口 ' + port + ' 已被其它进程占用，测试结果不可信');
   const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(app, 'MonitorServer.ps1'), '-Port', String(port), '-NoBrowser', '-OfflineScan'], { env: { ...process.env, USERPROFILE: home, HOME: home, APPDATA: appdata }, stdio: 'ignore' });
   const url = `http://127.0.0.1:${port}`;
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -186,7 +187,7 @@ test('隔离服务启动、慢扫描合并、失败恢复和并发请求', { tim
     assert.match(await loadingResponse.text(), /api\/prepare/);
     const opaqueOrigin = await fetch(url + '/api/prepare?refresh=0', { headers: { Origin: 'null' } });
     assert.equal(opaqueOrigin.status, 403, '不能为修复 file origin 绕过 localhost 的 Origin 保护');
-    assert.equal(data.pricing.mode,'current');assert.ok(data.pricing.history.versionCount>=1);assert.equal(data.diagnostics.staleDataWarningSeconds,120,'stale warning threshold must come from runtime config');assert.ok(Array.isArray(data.budget));assert.ok(data.recommendations&&Array.isArray(data.recommendations.cheapestOptions));
+    assert.ok(data.pricing, '响应缺少 pricing，字段：' + Object.keys(data).join(',') + '，scanFinishedAt=' + data.scanFinishedAt);assert.equal(data.pricing.mode,'current');assert.ok(data.pricing.history.versionCount>=1);assert.equal(data.diagnostics.staleDataWarningSeconds,120,'stale warning threshold must come from runtime config');assert.ok(Array.isArray(data.budget));assert.ok(data.recommendations&&Array.isArray(data.recommendations.cheapestOptions));
     assert.deepEqual(data.backupPolicy,{retention:3,mirrorEnabled:true});
     assert.ok(data.resourceStats.serviceMemoryMB > 0);
     assert.ok(data.resourceStats.workerMemoryMB > 0, '扫描完成后常驻扫描进程应保持在内存中');
@@ -232,6 +233,7 @@ test('隔离服务启动、慢扫描合并、失败恢复和并发请求', { tim
     const beforeWatcherScan=data.scanFinishedAt;fs.appendFileSync(transferPath,transferLine(transferCount+1));await wait(150);
     for(let i=0;i<40;i++){await wait(500);data=await(await fetch(url+'/api/data')).json();if(!data.scanPending&&data.diagnostics.records===transferCount+1&&data.scanFinishedAt!==beforeWatcherScan)break}
     assert.equal(data.scanError,false);assert.equal(data.diagnostics.records,transferCount+1,JSON.stringify({diagnostics:data.diagnostics,scanTimings:data.scanTimings}));assert.notEqual(data.scanFinishedAt,beforeWatcherScan,'日志变更事件未触发扫描');assert.equal(data.diagnostics.sources.find(s=>s.id==='kimi-code').inventoryMode,'full-event');assert.equal(data.scanTimings.recordTransferMode,'delta');assert.equal(data.scanTimings.recordsTransferred,1,JSON.stringify({diagnostics:data.diagnostics,scanTimings:data.scanTimings,log:fs.existsSync(path.join(app,'monitor.log'))?fs.readFileSync(path.join(app,'monitor.log'),'utf8').slice(-5000):''}));
+    const archivedAfterWatch=await(await fetch(url+'/api/archived')).json();assert.equal(archivedAfterWatch.ok,true);assert.equal(archivedAfterWatch.modelRows.reduce((s,r)=>s+r.total,0),data.totals.totalTokens,'/api/archived must reflect the latest scan');
     fs.writeFileSync(transferPath,transferLine(transferCount+2));data=await refreshAndWait();assert.equal(data.scanError,false);assert.equal(data.scanTimings.recordTransferMode,'full','改写文件应回退完整记录基线');assert.equal(data.scanTimings.recordsTransferred,1);
     fs.unlinkSync(transferPath);data=await refreshAndWait();assert.equal(data.scanError,false);assert.equal(data.scanTimings.recordTransferMode,'full','删除文件应重建完整记录基线');assert.equal(data.scanTimings.recordsTransferred,0);
     const afterDeleteScan=data.scanFinishedAt;let periodicData=null;const periodicDeadline=Date.now()+65000;while(Date.now()<periodicDeadline&&!periodicData){const latest=await(await fetch(url+'/api/data')).json();const source=latest.diagnostics.sources.find(s=>s.id==='kimi-code');if(!latest.scanPending&&latest.scanFinishedAt!==afterDeleteScan&&source.inventoryMode==='full-periodic')periodicData=latest;else await wait(500)}assert.ok(periodicData,'定期完整核对没有触发 full-periodic 扫描');data=periodicData;
@@ -399,7 +401,7 @@ test('实际终止交接进程、损坏校验与恢复', {timeout: 90000}, async
 test('持续访问的自动扫描与空闲后唤醒', {timeout: 250000}, async () => {
   const temp=fs.mkdtempSync(path.join(root,'.regression-idle-')), app=path.join(temp,'app'), home=path.join(temp,'home'), appdata=path.join(temp,'appdata');
   for(const d of [app,home,appdata]) fs.mkdirSync(d);
-  for(const n of ['MonitorServer.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1','monitor-sources.ps1','pricing-history.ps1','backup-management.ps1','heatmap-rollups.ps1','commit-recovery.ps1','monitor-config.json','monitor-ui.html','heatmap-config.json','router-usage.js','token-ledger.js']) if(fs.existsSync(path.join(root,n)))fs.copyFileSync(path.join(root,n),path.join(app,n));
+  for(const n of ['MonitorServer.ps1', 'monitor-worker-protocol.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1','monitor-sources.ps1','pricing-history.ps1','backup-management.ps1','heatmap-rollups.ps1','commit-recovery.ps1','monitor-config.json','monitor-ui.html','heatmap-config.json','router-usage.js','token-ledger.js']) if(fs.existsSync(path.join(root,n)))fs.copyFileSync(path.join(root,n),path.join(app,n));
   const child=require('node:child_process').spawn('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',path.join(app,'MonitorServer.ps1'),'-Port','18690','-NoBrowser','-OfflineScan'],{env:{...process.env,USERPROFILE:home,HOME:home,APPDATA:appdata},stdio:'ignore'});
   const wait=ms=>new Promise(r=>setTimeout(r,ms)), url='http://127.0.0.1:18690/api/data';
   try {
@@ -427,7 +429,7 @@ test('多文件多来源统计缓存与全量重扫一致', {timeout:180000}, ()
   const env={...process.env,USERPROFILE:home,HOME:home,APPDATA:appdata};
   const testConfigPath=path.join(app,'monitor-config.json');
   const ps=(file,args=[])=>{const r=spawnSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',file,...args],{env,encoding:'utf8',timeout:60000});assert.equal(r.status,0,`${r.stdout}\n${r.stderr}`)};
-  const names=['MonitorServer.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1','monitor-sources.ps1','pricing-history.ps1','backup-management.ps1','heatmap-rollups.ps1','monitor-config.json','heatmap-config.json','heatmap-notes.json','router-usage.js','token-ledger.js'];
+  const names=['MonitorServer.ps1', 'monitor-worker-protocol.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1','monitor-sources.ps1','pricing-history.ps1','backup-management.ps1','heatmap-rollups.ps1','monitor-config.json','heatmap-config.json','heatmap-notes.json','router-usage.js','token-ledger.js'];
   const copyApp=dest=>{fs.mkdirSync(dest,{recursive:true});for(const n of names)fs.copyFileSync(path.join(root,n),path.join(dest,n));const p=path.join(dest,'monitor-config.json'),c=JSON.parse(fs.readFileSync(p,'utf8'));c.runtime.pricingHistoryMode='current';fs.writeFileSync(p,JSON.stringify(c))};
   const stamp=Date.parse('2026-11-06T04:00:00Z');
   const kimiLine=(i,n=100)=>JSON.stringify({type:'usage.record',time:stamp+i*60000,model:i%3?'devasil/gpt-6.1-terra':'kimi-for-coding/k3.1-pro',usage:{inputOther:n,output:10,inputCacheRead:20,inputCacheCreation:0}})+'\n';
@@ -481,6 +483,7 @@ test('多文件多来源统计缓存与全量重扫一致', {timeout:180000}, ()
     fs.unlinkSync(kimiFiles[2]);data=scan();profile=rollupProfile();assert.ok(profile.fullMerge>0,'删除任一来源文件都必须安全全量合并');compareFull(data);
     fs.rmSync(codexDir,{recursive:true,force:true});data=scan();compareFull(data);
     const codexMissing=data.diagnostics.sources.find(s=>s.id==='codex');assert.equal(codexMissing.status,'missing');assert.equal(codexMissing.rootPresent,false);
+    fs.appendFileSync(kimiFiles[3],kimiLine(5000));data=scan();compareFull(data);
   } finally {if(!process.env.TM_KEEP_MIXED)fs.rmSync(temp,{recursive:true,force:true,maxRetries:5,retryDelay:200});else console.error(`KEPT_MIXED_FIXTURE=${temp}`)}
 });
 
@@ -565,7 +568,7 @@ test('部署快照保留只清理校验完整的旧快照', { timeout: 60000 }, 
     const result = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Root', app, ...args], { encoding: 'utf8', timeout: 30000 });
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}\n${result.error || ''}`);
   };
-  const required = ['MonitorServer.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1', 'monitor-config.json', 'monitor-state.json', 'history.json', 'snapshot.json'];
+  const required = ['MonitorServer.ps1', 'monitor-worker-protocol.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1', 'monitor-config.json', 'monitor-state.json', 'history.json', 'snapshot.json'];
   const makeSnapshot = (name, timestamp, { corrupt = false, incomplete = false, traversal = false } = {}) => {
     const dir = path.join(app, name);
     fs.mkdirSync(dir);
@@ -837,7 +840,7 @@ test('archived state entries are compacted without changing active scan data', {
   const temp = fs.mkdtempSync(path.join(root, '.regression-state-compaction-'));
   const app = path.join(temp, 'app'), home = path.join(temp, 'home'), appdata = path.join(temp, 'appdata');
   for (const dir of [app, home, appdata]) fs.mkdirSync(dir);
-  const names = ['MonitorServer.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1','monitor-sources.ps1','pricing-history.ps1','backup-management.ps1','heatmap-rollups.ps1','monitor-config.json','heatmap-config.json','heatmap-notes.json','router-usage.js','token-ledger.js'];
+  const names = ['MonitorServer.ps1', 'monitor-worker-protocol.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1','monitor-sources.ps1','pricing-history.ps1','backup-management.ps1','heatmap-rollups.ps1','monitor-config.json','heatmap-config.json','heatmap-notes.json','router-usage.js','token-ledger.js'];
   for (const name of names) fs.copyFileSync(path.join(root, name), path.join(app, name));
   const configPath = path.join(app, 'monitor-config.json'), config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
   config.runtime.stateCompactionEnabled = true; config.runtime.stateArchivedRetentionDays = 1; config.runtime.stateCompactionIntervalHours = 1; config.sources = config.sources.filter(s => s.id === 'kimi-code');
@@ -866,7 +869,7 @@ test('idle service launches automatic read-only audit on schedule', { timeout: 9
   const temp = fs.mkdtempSync(path.join(root, '.regression-auto-audit-'));
   const app = path.join(temp, 'app'), home = path.join(temp, 'home'), appdata = path.join(temp, 'appdata');
   for (const dir of [app, home, appdata]) fs.mkdirSync(dir);
-  const names = ['MonitorServer.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1','monitor-sources.ps1','pricing-history.ps1','backup-management.ps1','heatmap-rollups.ps1','commit-recovery.ps1','monitor-config.json','monitor-ui.html','Test-BackupIntegrity.ps1','heatmap-config.json','heatmap-notes.json','router-usage.js','token-ledger.js'];
+  const names = ['MonitorServer.ps1', 'monitor-worker-protocol.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1','monitor-sources.ps1','pricing-history.ps1','backup-management.ps1','heatmap-rollups.ps1','commit-recovery.ps1','monitor-config.json','monitor-ui.html','Test-BackupIntegrity.ps1','heatmap-config.json','heatmap-notes.json','router-usage.js','token-ledger.js'];
   for (const name of names) fs.copyFileSync(path.join(root, name), path.join(app, name));
   const configPath = path.join(app, 'monitor-config.json'), config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
   config.runtime.autoAuditEnabled = true; config.runtime.autoAuditIdleSeconds = 30; config.runtime.autoAuditIntervalHours = 24; config.runtime.sourceInventoryReconcileSeconds = 30; config.sources = config.sources.filter(s => s.id === 'kimi-code');
@@ -949,6 +952,8 @@ test('分析工作台、会话时间线和自适应刷新已接入', () => {
   const ui = fs.readFileSync(path.join(root, 'monitor-ui.html'), 'utf8');
   assert.match(ui, /id="analysisWorkbench"/);
   assert.match(ui, /function renderAnalysisWorkbench\(data\)/);
+  assert.match(ui, /const dim=activeDimension;/, '分析工作台重渲染必须使用当前维度，避免引用未定义变量');
+  assert.match(ui, /界面渲染失败：\$\{error\?\.message\|\|'未知错误'\}/, '渲染异常不得误报成服务连接失败');
   assert.match(ui, /panel\.dataset\.analysisBound!==['\"]true['\"]/);
   assert.match(ui, /\/api\/range\?/);
   assert.match(ui, /class="session-timeline"/);
@@ -990,7 +995,7 @@ test('Kimi agents 目录下的日志按真实 session 目录归类', () => {
   fs.mkdirSync(app); fs.mkdirSync(home); fs.mkdirSync(appdata);
   const env = { ...process.env, USERPROFILE: home, HOME: home, APPDATA: appdata };
   try {
-    for (const name of ['MonitorServer.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1', 'monitor-sources.ps1', 'pricing-history.ps1', 'backup-management.ps1', 'heatmap-rollups.ps1', 'commit-recovery.ps1', 'monitor-config.json', 'heatmap-config.json', 'heatmap-notes.json', 'router-usage.js', 'token-ledger.js']) fs.copyFileSync(path.join(root, name), path.join(app, name));
+    for (const name of ['MonitorServer.ps1', 'monitor-worker-protocol.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1', 'monitor-sources.ps1', 'pricing-history.ps1', 'backup-management.ps1', 'heatmap-rollups.ps1', 'commit-recovery.ps1', 'monitor-config.json', 'heatmap-config.json', 'heatmap-notes.json', 'router-usage.js', 'token-ledger.js']) fs.copyFileSync(path.join(root, name), path.join(app, name));
     const configPath = path.join(app, 'monitor-config.json');
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
     config.sources = config.sources.filter(source => source.id === 'kimi-code');
@@ -1007,5 +1012,18 @@ test('Kimi agents 目录下的日志按真实 session 目录归类', () => {
     const data = JSON.parse(fs.readFileSync(output, 'utf8')).data;
     assert.equal(data.bySession.session_nested.requests, 2, JSON.stringify(data.bySession));
     assert.equal(data.bySession.agents, undefined, JSON.stringify(data.bySession));
+  } finally { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+});
+
+
+test('worker 交接协议校验和原子 JSON 写入', () => {
+  const temp = fs.mkdtempSync(path.join(root, '.regression-worker-protocol-'));
+  try {
+    const output = path.join(temp, 'request.json');
+    const runner = path.join(__dirname, 'worker-protocol-runner.ps1');
+    const result = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', runner, '-OutputPath', output], { encoding: 'utf8', timeout: 30000 });
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+    assert.equal(result.stdout.trim(), 'ok');
+    assert.deepEqual(JSON.parse(fs.readFileSync(output, 'utf8')), { id: 'a'.repeat(32), recordCount: 2, recordsReady: true, protocolVersion: 1 });
   } finally { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
 });

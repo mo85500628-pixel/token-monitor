@@ -35,7 +35,9 @@
   body[data-theme="cyberpunk"] .model-rank-card, body[data-theme="cyberpunk"] .session-rank-card, body[data-theme="cyberpunk"] .maintenance-card, body[data-theme="aurora"] .model-rank-card, body[data-theme="aurora"] .session-rank-card, body[data-theme="aurora"] .maintenance-card, body[data-theme="crystal"] .model-rank-card, body[data-theme="crystal"] .session-rank-card, body[data-theme="crystal"] .maintenance-card, body[data-theme="nebula"] .model-rank-card, body[data-theme="nebula"] .session-rank-card, body[data-theme="nebula"] .maintenance-card, body[data-theme="abyss"] .model-rank-card, body[data-theme="abyss"] .session-rank-card, body[data-theme="abyss"] .maintenance-card { background:color-mix(in srgb,var(--panel) 92%,var(--bg)); }
   body[data-theme="cyberpunk"] .model-rank-bar span, body[data-theme="cyberpunk"] .router-provider-track span, body[data-theme="cyberpunk"] .router-model-share i span, body[data-theme="aurora"] .model-rank-bar span, body[data-theme="aurora"] .router-provider-track span, body[data-theme="aurora"] .router-model-share i span, body[data-theme="crystal"] .model-rank-bar span, body[data-theme="crystal"] .router-provider-track span, body[data-theme="crystal"] .router-model-share i span, body[data-theme="nebula"] .model-rank-bar span, body[data-theme="nebula"] .router-provider-track span, body[data-theme="nebula"] .router-model-share i span, body[data-theme="abyss"] .model-rank-bar span, body[data-theme="abyss"] .router-provider-track span, body[data-theme="abyss"] .router-model-share i span { background:linear-gradient(90deg,var(--chart-from),var(--chart-to)); box-shadow:var(--glow); }
   body[data-theme="cyberpunk"] .hm-ink.l5, body[data-theme="cyberpunk"] .hm-legend .sw5, body[data-theme="crystal"] .hm-ink.l5, body[data-theme="crystal"] .hm-legend .sw5, body[data-theme="abyss"] .hm-ink.l5, body[data-theme="abyss"] .hm-legend .sw5 { background:var(--accent); box-shadow:var(--glow); }
-  body[data-theme="cyberpunk"] .hm-bar i.peak, body[data-theme="cyberpunk"] .rank-bar.peak, body[data-theme="crystal"] .hm-bar i.peak, body[data-theme="crystal"] .rank-bar.peak, body[data-theme="abyss"] .hm-bar i.peak, body[data-theme="abyss"] .rank-bar.peak { background:linear-gradient(90deg,var(--accent),#ff4664); }
+  body[data-theme="cyberpunk"] .hm-bar i.peak, body[data-theme="cyberpunk"] .rank-bar.peak, body[data-theme="crystal"] .hm-bar i.peak, body[data-theme="crystal"] .rank-bar.peak { background:linear-gradient(90deg,var(--accent),#ff4664); }
+  body[data-theme="abyss"] .hm-bar i.peak, body[data-theme="abyss"] .rank-bar.peak { background:linear-gradient(180deg,#d8fff5,#56d6d6); box-shadow:0 0 8px rgba(86,214,214,.42); }
+  body[data-theme="abyss"] .hm-bar i.over-ref:not(.peak) { background:linear-gradient(180deg,#ffe08a,#d79b45); box-shadow:0 0 7px rgba(255,209,102,.28); }
   body[data-theme="crystal"] .card, body[data-theme="crystal"] .heatmap, body[data-theme="crystal"] details.fold { backdrop-filter:blur(10px) saturate(125%); }
 
   h1 { font-size:20px; margin:0 0 4px; letter-spacing:2px; background:linear-gradient(90deg,var(--cyan),var(--accent)); -webkit-background-clip:text; background-clip:text; color:transparent; }
@@ -340,11 +342,19 @@
   .simulator-result span { display:block; color:var(--dim); font-size:10px; }
   .simulator-result b { display:block; margin-top:2px; color:var(--fg); font-size:15px; }
   .simulator-breakdown { display:flex; flex-wrap:wrap; gap:6px 14px; margin-top:8px; color:var(--dim); font-size:11px; }
-  .analysis-controls { display:flex; flex-wrap:wrap; gap:8px; align-items:end; margin-top:8px; }
-  .analysis-controls label { color:var(--dim); font-size:11px; }
-  .analysis-controls select,.analysis-controls input { display:block; margin-top:4px; min-width:120px; padding:5px 7px; border:1px solid var(--border); border-radius:7px; background:var(--panel); color:var(--fg); }
-  .analysis-controls input { min-width:180px; }
-  .analysis-summary { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px; margin-top:12px; }
+  .analysis-mode { display:flex; gap:6px; margin-top:10px; }
+  .analysis-mode button { padding:7px 14px; border:1px solid var(--border); border-radius:8px; background:transparent; color:var(--dim); cursor:pointer; font-size:12px; }
+  .analysis-mode button.active { color:var(--cyan); border-color:var(--accent); background:rgba(58,160,255,.10); }
+  .analysis-controls { display:grid; grid-template-columns:repeat(5,minmax(110px,1fr)) minmax(210px,1.55fr); gap:10px; align-items:end; margin-top:12px; margin-bottom:12px; padding:12px; border:1px solid var(--border); border-radius:10px; background:rgba(8,15,30,.22); }
+  .analysis-controls label { min-width:0; color:var(--dim); font-size:11px; }
+  .analysis-controls label:last-child { min-width:0; }
+  .analysis-controls select,.analysis-controls input { display:block; width:100%; min-width:0; margin-top:5px; padding:7px 9px; border:1px solid var(--border); border-radius:7px; background:var(--panel); color:var(--fg); }
+  .analysis-controls input { min-width:0; }
+  .analysis-controls + .hint { margin:0 2px 13px; line-height:1.6; }
+  @media (max-width:1250px) { .analysis-controls { grid-template-columns:repeat(3,minmax(120px,1fr)); } .analysis-controls label:last-child { grid-column:span 2; } }
+  @media (max-width:900px) { .analysis-controls { grid-template-columns:repeat(2,minmax(0,1fr)); } .analysis-controls label:last-child { grid-column:1 / -1; } }
+  @media (max-width:560px) { .analysis-controls { grid-template-columns:minmax(0,1fr); } .analysis-controls label:last-child { grid-column:auto; } }
+  .analysis-summary { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:8px; margin-top:12px; }
   .analysis-metric { min-width:0; padding:10px 11px; border:1px solid var(--border); border-radius:9px; background:rgba(58,160,255,.045); }
   .analysis-metric span { display:block; color:var(--dim); font-size:10px; }
   .analysis-metric b { display:block; margin-top:3px; color:var(--fg); font-size:17px; line-height:1.25; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
@@ -369,6 +379,11 @@
   .analysis-table button { border:0; background:transparent; color:var(--fg); cursor:pointer; text-align:left; max-width:250px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .analysis-table button:hover { color:var(--cyan); }
   .analysis-share { min-width:90px; }
+  .analysis-delta { color:var(--dim); font-size:10px; white-space:nowrap; }
+  .analysis-delta.up { color:#ff9d5c; }
+  .analysis-delta.down { color:#63d7a5; }
+  .analysis-alert { display:inline-block; margin-left:5px; padding:1px 5px; border:1px solid rgba(255,157,92,.35); border-radius:999px; color:#ffb454; font-size:9px; vertical-align:1px; }
+  .analysis-row-hint { display:block; color:var(--dim); font-size:9px; margin-top:2px; }
   .analysis-share-track { height:5px; margin-top:4px; border-radius:99px; background:rgba(88,166,255,.10); overflow:hidden; }
   .analysis-share-track i { display:block; height:100%; border-radius:inherit; background:linear-gradient(90deg,var(--accent),var(--cyan)); }
   .analysis-detail { min-height:150px; margin-top:0; padding:10px; border:1px solid var(--border); border-radius:8px; color:var(--dim); font-size:11px; line-height:1.6; }
@@ -384,7 +399,23 @@
   .analysis-detail-list { margin-top:4px; padding-left:15px; color:var(--dim); }
   .analysis-detail-list li { margin:2px 0; overflow-wrap:anywhere; }
   .analysis-empty { color:var(--dim); padding:14px 4px; }
-  @media (max-width:900px) { .analysis-summary { grid-template-columns:repeat(3,minmax(0,1fr)); } .analysis-layout { grid-template-columns:minmax(0,1fr); } }
+  .analysis-anomalies { margin-top:10px; padding:10px; border:1px solid rgba(255,157,92,.25); border-radius:9px; background:rgba(255,157,92,.035); }
+  .analysis-anomalies-head { display:flex; align-items:baseline; justify-content:space-between; gap:10px; margin-bottom:8px; }
+  .analysis-anomalies-head b { color:var(--fg); font-size:12px; }
+  .analysis-anomalies-head span { color:var(--dim); font-size:10px; }
+  .analysis-anomaly-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+  .analysis-anomaly-card { min-width:0; padding:9px; border:1px solid var(--border); border-radius:8px; background:rgba(8,15,30,.28); cursor:pointer; }
+  .analysis-anomaly-card:hover { border-color:#ffb454; background:rgba(255,157,92,.07); }
+  .analysis-anomaly-card.critical { border-color:rgba(255,77,109,.4); }
+  .analysis-anomaly-title { color:var(--fg); font-size:11px; font-weight:650; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .analysis-anomaly-meta { display:flex; justify-content:space-between; gap:8px; margin-top:5px; color:var(--dim); font-size:10px; }
+  .analysis-anomaly-meta b { color:var(--fg); }
+  .analysis-anomaly-reason { margin-top:6px; color:#ffb454; font-size:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  @media (max-width:900px) { .analysis-anomaly-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+  @media (max-width:600px) { .analysis-anomaly-grid { grid-template-columns:minmax(0,1fr); } }
+  @media (max-width:1100px) { .analysis-summary { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+  @media (max-width:900px) { .analysis-layout { grid-template-columns:minmax(0,1fr); } }
+
   @media (max-width:700px) { .quality-checks,.simulator-controls,.simulator-result { grid-template-columns:minmax(0,1fr); } .analysis-summary { grid-template-columns:repeat(2,minmax(0,1fr)); } .analysis-table th:nth-child(n+4),.analysis-table td:nth-child(n+4) { display:none; } .analysis-detail-columns { grid-template-columns:minmax(0,1fr); } }
   .maintenance-source-health { margin:9px 0 0; background:transparent; }
   .backup-admin { margin-top:14px; padding-top:12px; border-top:1px solid var(--border); }
@@ -403,7 +434,7 @@
 </head>
 <body>
 <h1>Token Monitor</h1>
-<div class="sub"><span id="sub" class="sub-status">加载中…</span><div class="sub-tools"><div class="sub-primary"><button id="btnRefresh">立即扫描</button><select id="themeSel" title="切换主题风格"><option value="classic">经典暗色</option><option value="cyberpunk">赛博朋克</option><option value="aurora">极光矩阵</option><option value="crystal">冰晶玻璃</option><option value="nebula">深空星云</option><option value="abyss">深海荧光</option></select></div><div class="sub-exports"><a href="/api/export.csv" download class="ext">导出日报 CSV</a><a href="/api/export.csv?dimension=model" download class="ext">模型 CSV</a><a href="/api/export.csv?dimension=project&redact=1" download class="ext">脱敏项目 CSV</a><a href="/api/export.csv?dimension=tool" download class="ext">工具 CSV</a><a href="/api/export.json" download class="ext">导出 JSON</a><a href="/api/export.json?redact=1" download class="ext" title="移除项目、会话、标题和备注等个人信息">导出脱敏 JSON</a></div></div></div>
+<div class="sub"><span id="sub" class="sub-status">加载中…</span><div class="sub-tools"><div class="sub-primary"><button id="btnReload" title="只读取当前缓存，不启动扫描">刷新显示</button><button id="btnRefresh" title="强制重新扫描本地日志">立即扫描</button><select id="themeSel" title="切换主题风格"><option value="classic">经典暗色</option><option value="cyberpunk">赛博朋克</option><option value="aurora">极光矩阵</option><option value="crystal">冰晶玻璃</option><option value="nebula">深空星云</option><option value="abyss">深海荧光</option></select></div><div class="sub-exports"><a href="/api/export.csv" download class="ext">导出日报 CSV</a><a href="/api/export.csv?dimension=model" download class="ext">模型 CSV</a><a href="/api/export.csv?dimension=project&redact=1" download class="ext">脱敏项目 CSV</a><a href="/api/export.csv?dimension=tool" download class="ext">工具 CSV</a><a href="/api/export.json" download class="ext">导出 JSON</a><a href="/api/export.json?redact=1" download class="ext" title="移除项目、会话、标题和备注等个人信息">导出脱敏 JSON</a></div></div></div>
 <div class="hm-banner" id="hmBanner" hidden></div>
 <div class="grid" id="cards"></div>
 <div class="card quota" id="quota"></div>
@@ -643,48 +674,88 @@ function renderCostSimulator(data){
 }
 
 function renderAnalysisWorkbench(data){
-  const panel=document.getElementById('analysisWorkbench');if(!panel)return;
-  const hm=data&&data.heatmap||{},aliases=(data&&data.ui&&data.ui.aliases)||{};
-  panel.innerHTML=`<div class="analysis-controls"><label>维度<select id="analysisDimension"><option value="model">模型</option><option value="project">项目</option></select></label><label>范围<select id="analysisDays"><option value="7">近 7 天</option><option value="14">近 14 天</option><option value="30" selected>近 30 天</option><option value="90">近 90 天</option><option value="182">近 182 天</option></select></label><label>排序<select id="analysisSort"><option value="tokens">按 Tokens</option><option value="cost">按费用</option><option value="requests">按请求数</option><option value="active">按活跃天数</option></select></label><label>搜索<input id="analysisSearch" type="search" placeholder="筛选名称"></label></div><div class="hint" id="analysisHint"></div><div class="analysis-summary" id="analysisSummary"></div><div class="analysis-layout"><section class="analysis-pane"><div class="analysis-pane-title">用量趋势 <span id="analysisTrendHint"></span></div><div class="analysis-trend" id="analysisTrend"></div><div class="analysis-trend-labels" id="analysisTrendLabels"></div><div class="analysis-result" id="analysisResult"></div></section><aside class="analysis-pane"><div class="analysis-pane-title">下钻详情 <span>点击左侧任意行</span></div><div class="analysis-detail" id="analysisDetail"><div class="analysis-empty">选择一个模型或项目，查看 Top 天、Top 会话和范围内指标。</div></div></aside></div>`;
-  const dimension=document.getElementById('analysisDimension'),daysInput=document.getElementById('analysisDays'),sortInput=document.getElementById('analysisSort'),search=document.getElementById('analysisSearch'),hint=document.getElementById('analysisHint'),summary=document.getElementById('analysisSummary'),trend=document.getElementById('analysisTrend'),trendLabels=document.getElementById('analysisTrendLabels'),trendHint=document.getElementById('analysisTrendHint'),result=document.getElementById('analysisResult'),detail=document.getElementById('analysisDetail');
+  const oldPanel=document.getElementById('analysisWorkbench');if(!oldPanel)return;
+  const panel=oldPanel.cloneNode(false);panel.removeAttribute('data-analysis-bound');oldPanel.replaceWith(panel);
+  let sourceData=data, archivedData=null, hm=sourceData&&sourceData.heatmap||{};
+  const aliases=(data&&data.ui&&data.ui.aliases)||{};
+  const displayName=(raw,dim)=>{const value=String(raw||'');if(aliases[value])return aliases[value];if(dim==='project'&&/^[A-Za-z]:[\\/]/.test(value)){const parts=value.split(/[\\/]/).filter(Boolean);return parts.at(-1)||value;}return value;};
+  panel.innerHTML=`<div class="analysis-mode" role="tablist" aria-label="分析模式"><button type="button" data-analysis-mode="model" role="tab">模型分析</button><button type="button" data-analysis-mode="project" role="tab">项目分析</button></div><div class="analysis-controls"><label>口径<select id="analysisHistory"><option value="current">当前日志</option><option value="archived">含归档历史</option></select></label><label>范围<select id="analysisDays"><option value="7">近 7 天</option><option value="14">近 14 天</option><option value="30" selected>近 30 天</option><option value="90">近 90 天</option><option value="182">近 182 天</option><option value="custom">自定义</option></select></label><label id="analysisFromLabel" hidden>开始<input id="analysisFrom" type="date"></label><label id="analysisToLabel" hidden>结束<input id="analysisTo" type="date"></label><label>趋势<select id="analysisMetric"><option value="tokens">Tokens</option><option value="cost">费用</option><option value="requests">请求数</option><option value="average">平均请求</option></select></label><label>排序<select id="analysisSort"><option value="tokens">按 Tokens</option><option value="cost">按费用</option><option value="requests">按请求数</option><option value="active">按活跃天数</option></select></label><label>显示<select id="analysisLimit"><option value="10">Top 10</option><option value="20" selected>Top 20</option><option value="all">全部</option></select></label><label>搜索<input id="analysisSearch" type="search" placeholder="筛选名称"></label></div><div class="hint" id="analysisHint"></div><div class="analysis-summary" id="analysisSummary"></div><div class="analysis-layout"><section class="analysis-pane"><div class="analysis-pane-title">用量趋势 <span id="analysisTrendHint"></span></div><div class="analysis-trend" id="analysisTrend"></div><div class="analysis-trend-labels" id="analysisTrendLabels"></div><div class="analysis-result" id="analysisResult"></div></section><aside class="analysis-pane"><div class="analysis-pane-title">下钻详情 <span>点击左侧任意行</span></div><div class="analysis-detail" id="analysisDetail"><div class="analysis-empty">选择一个模型或项目，查看 Top 天、Top 会话和范围内指标。</div></div></aside></div><section class="analysis-anomalies"><div class="analysis-anomalies-head"><b>异常会话 Top 10</b><span>单次上下文突增或大上下文缺少缓存读取</span></div><div class="analysis-anomaly-grid" id="analysisAnomalies"></div></section>`;
+  let activeDimension='model';
+  const modeButtons=Array.from(panel.querySelectorAll('[data-analysis-mode]')),historyInput=document.getElementById('analysisHistory'),daysInput=document.getElementById('analysisDays'),fromInput=document.getElementById('analysisFrom'),toInput=document.getElementById('analysisTo'),fromLabel=document.getElementById('analysisFromLabel'),toLabel=document.getElementById('analysisToLabel'),metricInput=document.getElementById('analysisMetric'),sortInput=document.getElementById('analysisSort'),limitInput=document.getElementById('analysisLimit'),search=document.getElementById('analysisSearch'),hint=document.getElementById('analysisHint'),summary=document.getElementById('analysisSummary'),trend=document.getElementById('analysisTrend'),trendLabels=document.getElementById('analysisTrendLabels'),trendHint=document.getElementById('analysisTrendHint'),result=document.getElementById('analysisResult'),detail=document.getElementById('analysisDetail');
+  let savedPrefs={};try{savedPrefs=JSON.parse(localStorage.getItem('token-monitor-analysis-prefs')||'{}')||{}}catch{}
+  activeDimension=savedPrefs.dimension==='project'?'project':'model';
+  for(const [el,key] of [[historyInput,'history'],[daysInput,'days'],[fromInput,'from'],[toInput,'to'],[metricInput,'metric'],[sortInput,'sort'],[limitInput,'limit'],[search,'search']])if(savedPrefs[key]!=null)el.value=savedPrefs[key];
+  const savePrefs=()=>{try{localStorage.setItem('token-monitor-analysis-prefs',JSON.stringify({dimension:activeDimension,history:historyInput.value,days:daysInput.value,from:fromInput.value,to:toInput.value,metric:metricInput.value,sort:sortInput.value,limit:limitInput.value,search:search.value}))}catch{}};
+  const syncModeButtons=()=>modeButtons.forEach(button=>{const active=button.dataset.analysisMode===activeDimension;button.classList.toggle('active',active);button.setAttribute('aria-selected',active?'true':'false')});syncModeButtons();
   const renderDetail=(item,rangeData=null)=>{
-    if(!item){detail.innerHTML='<div class="analysis-empty">选择一个模型或项目，查看 Top 天、Top 会话和范围内指标。</div>';return;}
+    const detailBox=panel.querySelector('#analysisDetail');if(!detailBox)return;
+    if(!item){detailBox.innerHTML='<div class="analysis-empty">选择一个模型或项目，查看 Top 天、Top 会话和范围内指标。</div>';return;}
     const topDays=Array.isArray(rangeData&&rangeData.topDays)?rangeData.topDays:[],sessions=Array.isArray(rangeData&&rangeData.sessions)?rangeData.sessions:[];
     const cost=rangeData&&Number.isFinite(Number(rangeData.costCny))?Number(rangeData.costCny):item.cost;
     const requests=rangeData&&Number.isFinite(Number(rangeData.requests))?Number(rangeData.requests):item.requests;
     const period=item.dates.length?`${item.dates[0]} 至 ${item.dates.at(-1)}`:'当前范围';
-    detail.innerHTML=`<div class="analysis-detail-head"><div class="analysis-detail-title">${esc(item.name)}<small>${esc(period)} · ${esc(item.dimensionLabel)}</small></div><span>${item.share.toFixed(1)}% 占比</span></div><div class="analysis-detail-stats"><div class="analysis-detail-stat"><span>Tokens</span><b>${fmt(item.tokens)}</b></div><div class="analysis-detail-stat"><span>费用</span><b>¥${money(cost)}</b></div><div class="analysis-detail-stat"><span>请求数</span><b>${fmt(requests)}</b></div><div class="analysis-detail-stat"><span>平均每请求</span><b>${fmt(requests?item.tokens/requests:0)}</b></div></div><div class="analysis-detail-columns"><div><b>Top 天</b><ul class="analysis-detail-list">${topDays.length?topDays.map(x=>`<li>${esc(x.date)} · ${fmt(x.tokens)} Tokens · ¥${money(x.costCny)}</li>`).join(''):'<li>暂无明细</li>'}</ul></div><div><b>Top 会话</b><ul class="analysis-detail-list">${sessions.length?sessions.map(x=>`<li>${esc(aliases[x.title||x.id]||x.title||x.id)} · ${fmt(x.tokens)} Tokens</li>`).join(''):'<li>暂无明细</li>'}</ul></div></div>`;
+    detailBox.innerHTML=`<div class="analysis-detail-head"><div class="analysis-detail-title">${esc(item.name)}<small>${esc(period)} · ${esc(item.dimensionLabel)}</small></div><span>${item.share.toFixed(1)}% 占比</span></div><div class="analysis-detail-stats"><div class="analysis-detail-stat"><span>Tokens</span><b>${fmt(item.tokens)}</b></div><div class="analysis-detail-stat"><span>费用</span><b>¥${money(cost)}</b></div><div class="analysis-detail-stat"><span>请求数</span><b>${fmt(requests)}</b></div><div class="analysis-detail-stat"><span>平均每请求</span><b>${fmt(requests?item.tokens/requests:0)}</b></div>${item.dimensionLabel==='项目'?`<div class="analysis-detail-stat"><span>会话数</span><b>${fmt(item.sessions)}</b></div><div class="analysis-detail-stat"><span>模型数</span><b>${fmt(item.models)}</b></div><div class="analysis-detail-stat"><span>最近活跃</span><b>${esc(item.lastDay||'—')}</b></div>`:''}</div><div class="analysis-detail-columns"><div><b>Top 天</b><ul class="analysis-detail-list">${topDays.length?topDays.map(x=>`<li>${esc(x.date)} · ${fmt(x.tokens)} Tokens · ¥${money(x.costCny)}</li>`).join(''):'<li>暂无明细</li>'}</ul></div><div><b>Top 会话</b><ul class="analysis-detail-list">${sessions.length?sessions.map(x=>`<li>${esc(aliases[x.title||x.id]||x.title||x.id)} · ${fmt(x.tokens)} Tokens</li>`).join(''):'<li>暂无明细</li>'}</ul></div></div>`;
   };
   const render=()=>{
-    const dim=dimension.value,range=Math.max(7,Math.min(182,Number(daysInput.value)||30)),needle=String(search.value||'').trim().toLowerCase();
+    const dim=activeDimension;
+    const useArchived=historyInput.value==='archived';
+    if(useArchived && !archivedData){fetch('/api/archived',{cache:'no-store'}).then(r=>r.json()).then(x=>{if(x&&x.ok){archivedData=x;render();}}).catch(()=>{});}
+    const activeSource=useArchived&&archivedData?Object.assign({},sourceData,{heatmap:{days:sourceData.heatmap.days,modelRows:archivedData.modelRows,projectRows:archivedData.projectRows},projectInsights:archivedData.projectInsights,archivedRecords:archivedData.archivedRecords}):sourceData;
+    hm=activeSource&&activeSource.heatmap||{};
+    const custom=daysInput.value==='custom',customFrom=fromInput?.value||'',customTo=toInput?.value||'',today=new Date().toISOString().slice(0,10);
+    fromLabel.hidden=!custom;toLabel.hidden=!custom;
+    const historyMode=panel.querySelector('#analysisHistory')?.value||'current',range=custom?0:Math.max(7,Math.min(182,Number(daysInput.value)||30)),needle=String(search.value||'').trim().toLowerCase(),metric=metricInput.value;
+    const projectInfo=Object.fromEntries((Array.isArray(activeSource&&activeSource.projectInsights)?activeSource.projectInsights:[]).map(x=>[String(x.name),x]));
     const rows=Array.isArray(hm[dim==='model'?'modelRows':'projectRows'])?hm[dim==='model'?'modelRows':'projectRows']:[];
     const allDates=Array.isArray(hm.days)?hm.days.map(x=>String(x.day||'')):[];
-    const dates=allDates.slice(-range),rowsForRange=Math.max(0,allDates.length-range);
+    const dates=custom?allDates.filter(d=>(!customFrom||d>=customFrom)&&(!customTo||d<=customTo)):allDates.slice(-range),previousDates=allDates.slice(Math.max(0,allDates.length-range*2),Math.max(0,allDates.length-range));
     const items=rows.map(r=>{
-      const vals=(r.values||[]).slice(-range).map(x=>Number(x)||0),costs=(r.costs||[]).slice(-range).map(x=>Number(x)||0),requests=(r.requests||[]).slice(-range).map(x=>Number(x)||0);
-      return {raw:String(r.name||''),name:aliases[r.name]||String(r.name||''),dimensionLabel:dim==='model'?'模型':'项目',dates,values:vals,costs,requestsByDay:requests,tokens:vals.reduce((s,v)=>s+v,0),cost:costs.reduce((s,v)=>s+v,0),requests:requests.reduce((s,v)=>s+v,0),active:vals.filter(v=>v>0).length};
+      const allValues=(r.values||[]).map(x=>Number(x)||0),allCosts=(r.costs||[]).map(x=>Number(x)||0),allRequests=(r.requests||[]).map(x=>Number(x)||0);
+      const offsetStart=custom?Math.max(0,allDates.indexOf(dates[0])):Math.max(0,allValues.length-range),offsetEnd=custom?Math.max(offsetStart,allDates.indexOf(dates.at(-1))+1):allValues.length;
+      const vals=allValues.slice(offsetStart,offsetEnd),costs=allCosts.slice(offsetStart,offsetEnd),requests=allRequests.slice(offsetStart,offsetEnd),prevValues=custom?[]:allValues.slice(-range*2,-range),prevCosts=custom?[]:allCosts.slice(-range*2,-range),prevRequests=custom?[]:allRequests.slice(-range*2,-range);
+      const tokens=vals.reduce((s,v)=>s+v,0),cost=costs.reduce((s,v)=>s+v,0),requestCount=requests.reduce((s,v)=>s+v,0),prevTokens=prevValues.reduce((s,v)=>s+v,0),prevCost=prevCosts.reduce((s,v)=>s+v,0),prevRequestCount=prevRequests.reduce((s,v)=>s+v,0);
+      const selected=metric==='cost'?cost:metric==='requests'?requestCount:metric==='average'?(requestCount?tokens/requestCount:0):tokens;
+      const previous=metric==='cost'?prevCost:metric==='requests'?prevRequestCount:metric==='average'?(prevRequestCount?prevTokens/prevRequestCount:0):prevTokens;
+      const members=Array.isArray(r.members)&&r.members.length?r.members:[String(r.name||'')],info=dim==='project'?(projectInfo[String(r.name||'')]||{}):{};
+      return {raw:String(r.name||''),members,name:displayName(r.name,dim),dimensionLabel:dim==='model'?'模型':'项目',dates,values:vals,costs,requestsByDay:requests,tokens,cost,requests:requestCount,active:vals.filter(v=>v>0).length,sessions:Number(info.sessions)||0,models:Number(info.models)||0,lastDay:String(info.lastDay||''),prevTokens,prevCost,prevRequests:prevRequestCount,selected,previous,deltaPct:previous?((selected-previous)/previous*100):null};
     }).filter(x=>!needle||x.name.toLowerCase().includes(needle)||x.raw.toLowerCase().includes(needle));
     const sortKey=sortInput.value;items.sort((a,b)=>(Number(b[sortKey])||0)-(Number(a[sortKey])||0));
-    const grand=items.reduce((s,x)=>s+x.tokens,0),grandCost=items.reduce((s,x)=>s+x.cost,0),grandRequests=items.reduce((s,x)=>s+x.requests,0),activeDays=Array.from({length:range},(_,i)=>items.some(x=>(x.values[i]||0)>0)).filter(Boolean).length;
+    const grand=items.reduce((s,x)=>s+x.tokens,0),grandCost=items.reduce((s,x)=>s+x.cost,0),grandRequests=items.reduce((s,x)=>s+x.requests,0),prevGrand=items.reduce((s,x)=>s+x.prevTokens,0),prevCost=items.reduce((s,x)=>s+x.prevCost,0),activeDays=Array.from({length:range},(_,i)=>items.some(x=>(x.values[i]||0)>0)).filter(Boolean).length;
     items.forEach(x=>x.share=grand?x.tokens/grand*100:0);
-    panel.__analysisItems=items;
-    hint.textContent=`${dim==='model'?'模型':'项目'} · ${dates.length?dates[0]+' 至 '+dates.at(-1):'当前范围'} · ${items.length} 个匹配项 · 点击行读取下钻明细`;
-    summary.innerHTML=`<div class="analysis-metric"><span>总 Tokens</span><b>${fmt(grand)}</b><small>当前筛选范围</small></div><div class="analysis-metric"><span>估算费用</span><b>¥${money(grandCost)}</b><small>仅计已定价记录</small></div><div class="analysis-metric"><span>请求数</span><b>${fmt(grandRequests)}</b><small>平均 ${fmt(grandRequests?grand/grandRequests:0)} Tokens / 次</small></div><div class="analysis-metric"><span>活跃天数</span><b>${activeDays}</b><small>范围 ${range} 天</small></div><div class="analysis-metric"><span>最大贡献</span><b>${items.length?esc(items[0].name):'—'}</b><small>${items.length?items[0].share.toFixed(1)+'% Tokens 占比':'暂无数据'}</small></div>`;
-    const daily=Array.from({length:range},(_,i)=>items.reduce((s,x)=>s+(x.values[i]||0),0)),maxDaily=Math.max(1,...daily),step=Math.max(1,Math.ceil(range/30));
-    const trendValues=daily.slice(-30);trend.style.gridTemplateColumns=`repeat(${Math.max(1,trendValues.length)},minmax(3px,1fr))`;trend.innerHTML=trendValues.map((v,i)=>`<span class="analysis-trend-bar" title="${esc(dates[Math.max(0,dates.length-30+i)]||'')} · ${fmt(v)} Tokens"><i style="height:${Math.max(2,v/maxDaily*100)}%"></i></span>`).join('');
-    const labelDates=dates.slice(-30);trendLabels.innerHTML=[0,Math.floor((labelDates.length-1)/3),Math.floor((labelDates.length-1)*2/3),labelDates.length-1].filter((v,i,a)=>a.indexOf(v)===i).map(i=>`<span>${esc(labelDates[i]||'')}</span>`).join('');trendHint.textContent=`${dates.length?dates[0]+' 至 '+dates.at(-1):''} · 峰值 ${fmt(maxDaily)} Tokens / 日`;
-    result.innerHTML=items.length?`<table class="analysis-table"><thead><tr><th>${dim==='model'?'模型':'项目'}</th><th>Tokens</th><th>费用</th><th>请求</th><th>活跃</th><th>占比</th></tr></thead><tbody>${items.slice(0,20).map((x,i)=>`<tr data-analysis-index="${i}"><td><button type="button" data-analysis-index="${i}" title="${esc(x.raw)}">${esc(x.name)}</button><div class="analysis-share-track"><i style="width:${Math.min(100,x.share).toFixed(1)}%"></i></div></td><td>${fmt(x.tokens)}</td><td>¥${money(x.cost)}</td><td>${fmt(x.requests)}</td><td>${x.active}</td><td class="analysis-share">${x.share.toFixed(1)}%</td></tr>`).join('')}</tbody></table>`:'<div class="analysis-empty">没有匹配数据</div>';
+    const limit=limitInput.value==='all'?items.length:Math.min(Number(limitInput.value)||20,items.length),visibleItems=items.slice(0,limit),metricLabels={tokens:'Tokens',cost:'费用',requests:'请求数',average:'平均请求'};
+    panel.__analysisItems=visibleItems;
+    const anomalyBox=panel.querySelector('#analysisAnomalies'),anomalies=Array.isArray(data&&data.anomalySessions)?data.anomalySessions:[];
+    if(anomalyBox){anomalyBox.innerHTML=historyInput.value==='archived'?'<div class="analysis-empty">归档口径只用于历史汇总；原始日志已删除的会话不提供实时异常下钻。</div>':anomalies.length?anomalies.map((a,i)=>`<article class="analysis-anomaly-card ${a.severity==='critical'?'critical':''}" data-anomaly-session="${esc(a.session)}" data-anomaly-title="${esc(a.session)}"><div class="analysis-anomaly-title">${esc(aliases[a.session]||a.session)}</div><div class="analysis-anomaly-meta"><span>峰值 <b>${fmt(a.maxTokens)}</b></span><span>${fmt(a.requests)} 次请求</span></div><div class="analysis-anomaly-meta"><span>平均 ${fmt(a.averageTokens)} / 次</span><span>${a.ratio}×</span></div><div class="analysis-anomaly-reason">${esc((a.reasons||[])[0]||'异常消耗')}</div></article>`).join(''):'<div class="analysis-empty">当前没有检测到明显异常会话</div>';}
+    hint.textContent=`${dim==='model'?'模型分析：查看价格、缓存和请求规模':'项目分析：查看会话和模型构成'} · ${historyInput.value==='archived'?'含已归档历史':'当前仍存在的日志'} · ${dates.length?dates[0]+' 至 '+dates.at(-1):'当前范围'} · ${items.length} 个匹配项 · ${metricLabels[metric]}趋势 · 点击行读取下钻明细`;
+    const tokenDelta=prevGrand?((grand-prevGrand)/prevGrand*100):null,costDelta=prevCost?((grandCost-prevCost)/prevCost*100):null;
+    const changeText=(v)=>v==null?'无前期数据':`${v>=0?'+':''}${v.toFixed(1)}%`;
+    const changeClass=v=>v==null?'':v>=0?'up':'down';
+    const topTokens=items.slice().sort((a,b)=>b.tokens-a.tokens)[0],topCost=items.slice().sort((a,b)=>b.cost-a.cost)[0];
+    summary.innerHTML=`<div class="analysis-metric"><span>总 Tokens</span><b>${fmt(grand)}</b><small>当前范围 · <i class="analysis-delta ${changeClass(tokenDelta)}">${changeText(tokenDelta)}</i></small></div><div class="analysis-metric"><span>估算费用（CNY 折算）</span><b>¥${money(grandCost)}</b><small>对比前期 <i class="analysis-delta ${changeClass(costDelta)}">${changeText(costDelta)}</i></small></div><div class="analysis-metric"><span>请求数</span><b>${fmt(grandRequests)}</b><small>平均 ${fmt(grandRequests?grand/grandRequests:0)} Tokens / 次</small></div><div class="analysis-metric"><span>活跃天数</span><b>${activeDays}</b><small>范围 ${range} 天</small></div><div class="analysis-metric"><span>最大 Token 贡献</span><b>${topTokens?esc(topTokens.name):'—'}</b><small>${topTokens?topTokens.share.toFixed(1)+'% 占比':'暂无数据'}</small></div><div class="analysis-metric"><span>费用最高</span><b>${topCost?esc(topCost.name):'—'}</b><small>${topCost?'¥'+money(topCost.cost):'暂无数据'}</small></div>`;
+    const dailyTokens=Array.from({length:range},(_,i)=>items.reduce((s,x)=>s+(x.values[i]||0),0)),dailyCosts=Array.from({length:range},(_,i)=>items.reduce((s,x)=>s+(x.costs[i]||0),0)),dailyRequests=Array.from({length:range},(_,i)=>items.reduce((s,x)=>s+(x.requestsByDay[i]||0),0));
+    const daily=dailyTokens.map((v,i)=>metric==='cost'?dailyCosts[i]:metric==='requests'?dailyRequests[i]:metric==='average'?(dailyRequests[i]?v/dailyRequests[i]:0):v),maxDaily=Math.max(1,...daily),trendValues=daily.slice(-30),unit=metric==='cost'?' CNY':metric==='requests'?' 次':metric==='average'?' Tokens / 次':' Tokens';
+    trend.style.gridTemplateColumns=`repeat(${Math.max(1,trendValues.length)},minmax(3px,1fr))`;trend.innerHTML=trendValues.map((v,i)=>{const index=Math.max(0,dates.length-30+i),date=dates[index]||'',title=`${date} · ${fmt(v)}${unit} · Tokens ${fmt(dailyTokens[index]||0)} · 请求 ${fmt(dailyRequests[index]||0)} · 费用 ¥${money(dailyCosts[index]||0)}`;return `<span class="analysis-trend-bar" title="${esc(title)}"><i style="height:${Math.max(2,v/maxDaily*100)}%"></i></span>`}).join('');
+    const labelDates=dates.slice(-30);trendLabels.innerHTML=[0,Math.floor((labelDates.length-1)/3),Math.floor((labelDates.length-1)*2/3),labelDates.length-1].filter((v,i,a)=>a.indexOf(v)===i).map(i=>`<span>${esc(labelDates[i]||'')}</span>`).join('');trendHint.textContent=`${dates.length?dates[0]+' 至 '+dates.at(-1):''} · 峰值 ${fmt(maxDaily)}${unit} / 日`;
+    result.innerHTML=visibleItems.length?`<table class="analysis-table"><thead><tr><th>${dim==='model'?'模型':'项目'}</th><th>Tokens</th><th>费用（CNY）</th>${dim==='project'?'<th>会话</th><th>模型</th>':'<th>请求</th><th>活跃</th>'}<th>占比</th><th>较前期</th></tr></thead><tbody>${visibleItems.map((x,i)=>`<tr data-analysis-index="${i}"><td><button type="button" data-analysis-index="${i}" title="${esc(x.raw)}">${esc(x.name)}</button>${x.deltaPct!=null&&x.deltaPct>=50?'<span class="analysis-alert">明显上升</span>':''}${x.raw==='其他'?`<small class="analysis-row-hint">${x.members.length} 个成员，可下钻</small>`:''}<div class="analysis-share-track"><i style="width:${Math.min(100,x.share).toFixed(1)}%"></i></div></td><td>${fmt(x.tokens)}</td><td>¥${money(x.cost)}</td>${dim==='project'?`<td>${fmt(x.sessions)}</td><td>${fmt(x.models)}</td>`:`<td>${fmt(x.requests)}</td><td>${x.active}`}<td class="analysis-share">${x.share.toFixed(1)}%</td><td><i class="analysis-delta ${changeClass(x.deltaPct)}">${changeText(x.deltaPct)}</i></td></tr>`).join('')}</tbody></table>`:'<div class="analysis-empty">没有匹配数据</div>';
   };
   if(panel.dataset.analysisBound!=='true'){
     panel.addEventListener('click',async event=>{
-      const button=event.target.closest('[data-analysis-index]');if(!button)return;
+      const anomaly=event.target.closest('[data-anomaly-session]');
+      if(anomaly&&panel.contains(anomaly)){const sid=anomaly.dataset.anomalySession,card=document.querySelector(`[data-sid="${CSS.escape(sid)}"]`);if(card){document.querySelector('#sessionFold')?.setAttribute('open','');card.click();}else{const box=panel.querySelector('#analysisDetail');if(box){box.innerHTML='<div class="analysis-empty">正在读取异常会话原因…</div>';try{const res=await fetch('/api/session-analysis?id='+encodeURIComponent(sid),{cache:'no-store'}),analysis=await res.json();const causes=Array.isArray(analysis.causes)?analysis.causes:[];box.innerHTML='<div class="analysis-detail-head"><div class="analysis-detail-title">'+esc(sid)+'<small>异常会话原因</small></div></div><ul class="analysis-detail-list">'+(causes.length?causes.map(c=>'<li>'+esc(c.detail||'异常请求')+'</li>').join(''):'<li>暂无进一步原因</li>')+'</ul>';}catch(e){box.innerHTML='<div class="analysis-empty">读取异常原因失败</div>';}}}return;}
+      const button=event.target.closest('[data-analysis-index]');if(!button||!panel.contains(button))return;
       const item=(panel.__analysisItems||[])[Number(button.dataset.analysisIndex)];if(!item)return;
+      const currentDays=panel.querySelector('#analysisDays');
       panel.querySelectorAll('.analysis-table tr.selected').forEach(row=>row.classList.remove('selected'));button.closest('tr')?.classList.add('selected');renderDetail(item);
-      try{const q=new URLSearchParams({dimension:dimension.value,value:item.raw,days:daysInput.value});const r=await fetch('/api/range?'+q,{cache:'no-store'}),d=await r.json();if(!r.ok)throw new Error(d.error||'读取失败');renderDetail(item,d);}catch(e){detail.innerHTML=`<div class="analysis-empty">下钻读取失败：${esc(e.message)}</div>`;}
+      try{const q=new URLSearchParams({dimension:activeDimension,value:(item.members||[item.raw]).join('||')});if(currentDays?.value==='custom'){q.set('from',panel.querySelector('#analysisFrom')?.value||'');q.set('to',panel.querySelector('#analysisTo')?.value||'');}else{q.set('days',currentDays?.value||'30');}const r=await fetch('/api/range?'+q,{cache:'no-store'}),d=await r.json();if(!r.ok)throw new Error(d.error||'读取失败');renderDetail(item,d);}catch(e){const detailBox=panel.querySelector('#analysisDetail');if(detailBox)detailBox.innerHTML=`<div class="analysis-empty">下钻读取失败：${esc(e.message)}</div>`;}
     });
+    panel.addEventListener('input',event=>{if(event.target.matches('#analysisSearch')){savePrefs();render();}});
+    panel.addEventListener('change',event=>{if(event.target.matches('#analysisHistory,#analysisDays,#analysisFrom,#analysisTo,#analysisMetric,#analysisSort,#analysisLimit')){savePrefs();render();}});
+    panel.addEventListener('click',event=>{const mode=event.target.closest('[data-analysis-mode]');if(!mode||!panel.contains(mode))return;activeDimension=mode.dataset.analysisMode==='project'?'project':'model';syncModeButtons();savePrefs();render();});
     panel.dataset.analysisBound='true';
   }
-  [dimension,daysInput,sortInput,search].forEach(x=>{x.addEventListener('input',render);x.addEventListener('change',render)});render();
+  render();
+  const firstRow=panel.querySelector('[data-analysis-index="0"]');
+  if(firstRow) firstRow.click();
 }
 
 function table(obj, nameLabel, sessClick){
@@ -708,9 +779,16 @@ function scheduleScanPoll(delay = 2000) {
 }
 function load(force) {
   if (loadPromise) { if (force) forceQueued = true; return loadPromise; }
-  loadPromise = performLoad(force).catch(() => {
-    document.getElementById('sub').textContent = '连接本地服务失败或超时，5 秒后重试；如服务已关闭，请通过桌面图标重新启动';
-    sendLocalNotification('connection', '连接失败', '无法连接本机 Token Monitor 服务；请检查服务是否仍在运行。');
+  loadPromise = performLoad(force).catch(error => {
+    console.error('[Token Monitor] load failed', error);
+    const connectionFailure=error?.tokenMonitorStage==='connection'||error?.name==='AbortError';
+    if(connectionFailure){
+      document.getElementById('sub').textContent = '连接本地服务失败或超时，5 秒后重试；如服务已关闭，请通过桌面图标重新启动';
+      sendLocalNotification('connection', '连接失败', '无法连接本机 Token Monitor 服务；请检查服务是否仍在运行。');
+    }else{
+      const reason=error?.tokenMonitorStage==='response'?'服务返回的数据无法解析':`界面渲染失败：${error?.message||'未知错误'}`;
+      document.getElementById('sub').textContent = `${reason}；5 秒后重试，请刷新页面或查看浏览器控制台`;
+    }
     scheduleScanPoll(5000);
   }).finally(() => {
     loadPromise = null;
@@ -724,8 +802,10 @@ async function performLoad(force){
   const timeout = setTimeout(() => controller.abort(), 10000);
   let r, DATA;
   try {
-    r = await fetch('/api/data' + (force ? '?refresh=1' : ''), { signal: controller.signal });
-    DATA = await r.json();
+    try { r = await fetch('/api/data' + (force ? '?refresh=1' : ''), { signal: controller.signal }); }
+    catch(error) { error.tokenMonitorStage='connection'; throw error; }
+    try { DATA = await r.json(); }
+    catch(error) { error.tokenMonitorStage='response'; throw error; }
   } finally { clearTimeout(timeout); }
   const isRenderableSnapshot = value => !!(value && value.totals && value.todayTotals && value.heatmap);
   const pendingResponse = !r.ok && !!(DATA && DATA.scanPending);
@@ -1063,6 +1143,7 @@ function bindSessionRows(){
 }
 }
 
+document.getElementById('btnReload').onclick = () => load(false);
 document.getElementById('btnRefresh').onclick = () => load(true);
 
 // 主题切换（记住选择）
@@ -1135,7 +1216,9 @@ applyTheme(new URLSearchParams(location.search).get('theme') || localStorage.get
     // 与日历色阶同语义：低消耗蓝 → 高消耗红
     const heatColor = ratio => {
       const t = Math.max(0, Math.min(1, ratio));
-      const c = [58, 160, 255].map((v, k) => Math.round(v + ([255, 77, 109][k] - v) * t));
+      const end = document.body?.dataset?.theme === 'abyss' ? [86, 214, 214] : [255, 77, 109];
+      const start = document.body?.dataset?.theme === 'abyss' ? [18, 93, 112] : [58, 160, 255];
+      const c = start.map((v, k) => Math.round(v + (end[k] - v) * t));
       return `rgb(${c.join(',')})`;
     };
 

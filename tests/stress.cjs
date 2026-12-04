@@ -12,7 +12,7 @@ test('Token Monitor 高负载增量统计压力与全量重扫对照', { timeout
   const home = path.join(temp, 'home'), appdata = path.join(temp, 'appdata');
   fs.mkdirSync(home); fs.mkdirSync(appdata);
   const env = { ...process.env, USERPROFILE: home, HOME: home, APPDATA: appdata };
-  const sources = ['MonitorServer.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1', 'monitor-sources.ps1', 'pricing-history.ps1', 'heatmap-rollups.ps1', 'backup-management.ps1', 'commit-recovery.ps1', 'monitor-config.json', 'heatmap-config.json', 'heatmap-notes.json', 'router-usage.js', 'token-ledger.js'];
+  const sources = ['MonitorServer.ps1', 'monitor-worker-protocol.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1', 'monitor-sources.ps1', 'pricing-history.ps1', 'heatmap-rollups.ps1', 'backup-management.ps1', 'commit-recovery.ps1', 'monitor-config.json', 'heatmap-config.json', 'heatmap-notes.json', 'router-usage.js', 'token-ledger.js'];
   const copyApp = dest => {
     fs.mkdirSync(dest, { recursive: true });
     for (const name of sources) fs.copyFileSync(path.join(root, name), path.join(dest, name));

@@ -138,6 +138,59 @@ function Add-Usage($rec, [long]$i, [long]$o, [long]$cr, [long]$cw, [bool]$trackC
     if ($trackCache) { $rec.trackedInput += $i; $rec.trackedRead += $cr; $rec.trackedWrite += $cw }
 }
 
+function Get-ProjectInsightSummary([object[]]$records, $projectDayCost = $null) {
+    $projects = @{}
+    foreach ($record in @($records)) {
+        $project = if ($record.project) { [string]$record.project } else { '(未关联项目)' }
+        if (-not $projects.ContainsKey($project)) { $projects[$project] = @{ tokens = 0L; requests = 0L; sessions = @{}; models = @{}; lastDay = '' } }
+        $entry = $projects[$project]
+        $tokens = [long]($record.input + $record.output + $record.cacheRead + $record.cacheWrite)
+        $entry.tokens += $tokens; $entry.requests++
+        $entry.sessions[[string]$record.session] = $true
+        if ($record.model) { $entry.models[[string]$record.model] = $true }
+        if ([string]$record.day -gt [string]$entry.lastDay) { $entry.lastDay = [string]$record.day }
+    }
+    return @($projects.GetEnumerator() | ForEach-Object {
+        $v = $_.Value
+        $costCny = 0.0
+        if ($projectDayCost -and $projectDayCost.ContainsKey([string]$_.Key)) { foreach ($dayCost in $projectDayCost[[string]$_.Key].Values) { $costCny += [double]$dayCost } }
+        [ordered]@{ name = [string]$_.Key; tokens = [long]$v.tokens; requests = [long]$v.requests; costCny = [math]::Round($costCny, 2); sessions = [int]$v.sessions.Count; models = [int]$v.models.Count; lastDay = [string]$v.lastDay }
+    } | Sort-Object tokens -Descending)
+}
+
+function Get-AnomalySessionSummary([object[]]$records) {
+    $groups = @{}
+    foreach ($record in @($records)) {
+        $session = [string]$record.session
+        if (-not $session) { continue }
+        $tokens = [long]($record.input + $record.output + $record.cacheRead + $record.cacheWrite)
+        if (-not $groups.ContainsKey($session)) { $groups[$session] = @{ total = 0L; requests = 0L; maxTokens = 0L; maxAt = ''; maxModel = ''; cacheDrop = $false } }
+        $entry = $groups[$session]
+        $entry.total += $tokens
+        $entry.requests++
+        if ($tokens -gt [long]$entry.maxTokens) {
+            $entry.maxTokens = $tokens
+            $entry.maxModel = [string]$record.model
+            try { $entry.maxAt = [DateTimeOffset]::FromUnixTimeMilliseconds([long]$record.ts).ToString('o') } catch { $entry.maxAt = [string]$record.day }
+        }
+        if ($tokens -ge 100000 -and [long]$record.cacheRead -eq 0) { $entry.cacheDrop = $true }
+    }
+    $result = @()
+    foreach ($session in $groups.Keys) {
+        $entry = $groups[$session]
+        if ($entry.requests -le 0) { continue }
+        $average = [double]$entry.total / [double]$entry.requests
+        $ratio = if ($average -gt 0) { [double]$entry.maxTokens / $average } else { 0.0 }
+        $reasons = @()
+        if ($ratio -ge 3.0 -and $entry.maxTokens -ge 100000) { $reasons += "单次请求达到会话平均值的 $([math]::Round($ratio,1)) 倍" }
+        if ($entry.cacheDrop) { $reasons += '大上下文请求没有缓存读取' }
+        if ($reasons.Count -eq 0) { continue }
+        $severity = if ($ratio -ge 4.0 -or $entry.maxTokens -ge 500000) { 'critical' } else { 'warning' }
+        $result += [ordered]@{ session = [string]$session; requests = [long]$entry.requests; totalTokens = [long]$entry.total; averageTokens = [long][math]::Round($average); maxTokens = [long]$entry.maxTokens; maxAt = [string]$entry.maxAt; maxModel = [string]$entry.maxModel; ratio = [math]::Round($ratio,1); severity = $severity; reasons = @($reasons) }
+    }
+    return @($result | Sort-Object @{Expression = {[int]($_.severity -eq 'critical')}; Descending = $true}, @{Expression = {[long]$_.maxTokens}; Descending = $true} | Select-Object -First 10)
+}
+
 function Ensure-UsageRecordEventIds([object[]]$records) {
     $changed = $false
     $ordinal = 0L
@@ -283,6 +336,7 @@ function Invoke-UsageLedgerSync([object[]]$records, [string]$generatedAt, [bool]
 }
 
 . (Join-Path $OutDir 'monitor-runtime.ps1')
+. (Join-Path $OutDir 'monitor-worker-protocol.ps1')
 Load-AutoAuditState
 
 function Get-LogBoundaryHash([string]$path, [long]$position) {
@@ -465,7 +519,20 @@ function Read-KimiFile($f, $projects) {
     return ,$recs.ToArray()
 }
 
+function Assert-HistoryFileReadable {
+    if (-not (Test-Path -LiteralPath $HistoryFile -PathType Leaf)) { return }
+    try {
+        $historyObject = [IO.File]::ReadAllText($HistoryFile, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        if ($null -eq $historyObject -or $historyObject -isnot [pscustomobject]) { throw '历史文件不是有效对象' }
+        foreach ($property in $historyObject.PSObject.Properties) {
+            $value = $property.Value
+            if ($null -eq $value -or $null -eq $value.PSObject.Properties['tokens'] -or $null -eq $value.PSObject.Properties['requests'] -or $null -eq $value.PSObject.Properties['costCny']) { throw "历史记录 $($property.Name) 不完整" }
+        }
+    } catch { throw "历史文件读取失败，未覆盖原文件：$($_.Exception.Message)" }
+}
+
 function Invoke-Scan {
+    Assert-HistoryFileReadable
     $scanSw = [Diagnostics.Stopwatch]::StartNew()
     Write-ScanLog 'scan start'
     $script:lastStateCheckpointed = $false
@@ -810,12 +877,13 @@ function Invoke-Scan {
                 $costs += [math]::Round([double]$costMap[$e.Key][$h.day], 2)
                 $requests += [long]$(if ($requestMap -and $requestMap.ContainsKey($e.Key)) { $requestMap[$e.Key][$h.day] } else { 0 })
             }
-            $rows += [ordered]@{ name = [string]$e.Key; total = [long]$e.Value; values = $vals; costs = $costs; requests = $requests }
+            $rows += [ordered]@{ name = [string]$e.Key; members = @([string]$e.Key); total = [long]$e.Value; values = $vals; costs = $costs; requests = $requests }
         }
         if ($totals.Count -gt $topKeys.Count) {
             $vals = @()
             $costs = @()
             $requests = @()
+            $otherMembers = @($totals.Keys | Where-Object { -not $topKeys.ContainsKey($_) } | ForEach-Object { [string]$_ })
             $sumAll = 0L
             foreach ($h in $heatDays) {
                 $sum = 0L
@@ -833,7 +901,7 @@ function Invoke-Scan {
                 $requests += $requestSum
                 $sumAll += $sum
             }
-            $rows += [ordered]@{ name = '其他'; total = $sumAll; values = $vals; costs = $costs; requests = $requests }
+            $rows += [ordered]@{ name = '其他'; members = $otherMembers; total = $sumAll; values = $vals; costs = $costs; requests = $requests }
         }
         return ,$rows
     }
@@ -847,7 +915,47 @@ function Invoke-Scan {
     foreach ($e in $cumByGroup.Values) { $totalValueCny += $e.cny }
 
     Write-ScanLog ("scan pricing elapsed={0}ms" -f $scanSw.ElapsedMilliseconds)
+    $historyStageStart = $scanSw.ElapsedMilliseconds
+    $historyNeedsRebuild = (-not $overallReusable) -or $rollupsRebuilt -gt 0 -or $script:rollupsArchivedFiles -gt 0
+    $historyDeltaRecords = [System.Collections.Generic.List[object]]::new()
+    $historyDeltaApplied = $false
+    foreach ($changedPath in @($script:recordChanges.Keys)) {
+        $change = $script:recordChanges[$changedPath]; $changedFile = $script:fileState[$changedPath]
+        if (-not $changedFile -or [string]$change.mode -notin @('append','add')) { $historyNeedsRebuild = $true; break }
+        if ([string]$change.mode -eq 'append') {
+            $start = [int]$change.appendStart; $count = @($changedFile.recs).Count
+            if ($start -lt 0 -or $start -gt $count) { $historyNeedsRebuild = $true; break }
+            if ($start -lt $count) { foreach ($record in @($changedFile.recs[$start..($count - 1)])) { $historyDeltaRecords.Add($record) } }
+        } elseif ([string]$change.mode -eq 'add') {
+            foreach ($record in @($changedFile.recs)) { $historyDeltaRecords.Add($record) }
+        }
+    }
     # 历史留存：即使日志被清理也能保留每日总量
+    if (-not $historyNeedsRebuild -and $historyDeltaRecords.Count -gt 0 -and $script:recordChanges.Keys.Count -gt 0) {
+        try {
+            $historyObject = if (Test-Path -LiteralPath $HistoryFile) { [IO.File]::ReadAllText($HistoryFile, [Text.Encoding]::UTF8) | ConvertFrom-Json } else { [pscustomobject]@{} }
+            foreach ($record in $historyDeltaRecords) {
+                $day = [string]$record.day; if (-not $day) { continue }
+                $p = $historyObject.PSObject.Properties[$day]
+                $current = if ($p) { $p.Value } else { [pscustomobject]@{tokens=0;requests=0;costCny=0;currentCostCny=0;firstEstimateCostCny=0;pricingVersions=@()} }
+                $tokens = [long]($record.input + $record.output + $record.cacheRead + $record.cacheWrite)
+                $cost = 0.0; $currentCost = 0.0; $firstCost = 0.0; $priced = $false; $versionId = ''
+                if ($record.model) { $c = Get-RecordCost $cfg (Get-RecordGroup $cfg $record.model) $record; $cost=[double]$c[1]; $priced=[bool]$c[2]; $versionId=$(if ($cfg.pricingHistoryMode -eq 'preserve-first' -and $record.firstCostPricingFingerprint) { [string]$record.firstCostPricingFingerprint } else { [string]$script:pricingVersion.fingerprint }); $currentCost=if($record.PSObject.Properties['currentCostCnyValue']){[double]$record.currentCostCnyValue}else{$cost};$fc=Get-FirstRecordCostEstimate $record;$firstCost=if($fc){[double]$fc[1]}else{$cost} }
+                $current.tokens=[long]$current.tokens+$tokens;$current.requests=[long]$current.requests+1;$current.costCny=[math]::Round([double]$current.costCny+$cost,2);$current.currentCostCny=[math]::Round([double]$current.currentCostCny+$currentCost,2);$current.firstEstimateCostCny=[math]::Round([double]$current.firstEstimateCostCny+$firstCost,2)
+                if ($priced -and $versionId) { $versions=@($current.pricingVersions); if ($versions -notcontains $versionId) { Add-Member -InputObject $current -Force -NotePropertyName pricingVersions -NotePropertyValue @($versions + $versionId) } }; if ($p) { $p.Value=$current } else { $historyObject | Add-Member -NotePropertyName $day -NotePropertyValue $current }
+            }
+            $historyDays=@($historyObject.PSObject.Properties).Count
+            $tmpHist="$HistoryFile.$PID.tmp";[IO.File]::WriteAllText($tmpHist,($historyObject|ConvertTo-Json -Depth 3 -Compress),[Text.UTF8Encoding]::new($false));Move-Item -LiteralPath $tmpHist -Destination $HistoryFile -Force
+            $historyDeltaApplied = $true
+            Write-ScanLog ("scan history delta elapsed={0}ms records={1}" -f ($scanSw.ElapsedMilliseconds-$historyStageStart),$historyDeltaRecords.Count)
+        } catch { $historyNeedsRebuild=$true; Write-ScanLog "scan history delta failed, rebuilding: $($_.Exception.Message)" }
+    }
+    if (-not $historyNeedsRebuild -and ($historyDeltaRecords.Count -eq 0 -or $historyDeltaApplied)) {
+        $historyDays = 0
+        try { $historyDays = @(([IO.File]::ReadAllText($HistoryFile, [Text.Encoding]::UTF8) | ConvertFrom-Json).PSObject.Properties).Count }
+        catch { throw "历史文件读取失败，未覆盖原文件：$($_.Exception.Message)" }
+        Write-ScanLog ("scan history cache hit elapsed={0}ms" -f ($scanSw.ElapsedMilliseconds - $historyStageStart))
+    } else { 
     $history = @{}
     if (Test-Path $HistoryFile) {
         try {
@@ -869,7 +977,7 @@ function Invoke-Scan {
             if (-not $archivedDays.ContainsKey($day)) { $archivedDays[$day] = @{ tokens = 0L; requests = 0L; costCny = 0.0; currentCostCny = 0.0; firstEstimateCostCny = 0.0; pricingVersions = @() } }
             $archivedDays[$day].tokens += [long]($r.input + $r.output + $r.cacheRead + $r.cacheWrite)
             $archivedDays[$day].requests++
-            if ($r.tool -eq 'Kimi Code' -and $r.model) {
+            if ($r.model) {
                 $archivedCost = Get-RecordCost $cfg (Get-RecordGroup $cfg $r.model) $r
                 $archivedDays[$day].costCny += [double]$archivedCost[1]
                 $archivedDays[$day].currentCostCny += [double]$(if ($r.PSObject.Properties['currentCostCnyValue']) { $r.currentCostCnyValue } else { $archivedCost[1] })
@@ -907,8 +1015,9 @@ function Invoke-Scan {
         Remove-Item -LiteralPath $tmpHist -Force -ErrorAction SilentlyContinue
         if ($ParentCommit) { throw }
     }
+    }
 
-    # 异常防跑飞：可配置历史窗口、P90、Token 峰值和日费用预算
+    Write-ScanLog ("scan history elapsed={0}ms" -f ($scanSw.ElapsedMilliseconds - $historyStageStart))
     $anomaly = Get-UsageAnomaly $heatDays $cfg.anomalyDetection
     if ($anomaly.isAnomaly) {
         $anomalySignature = "{0}|{1}|{2}" -f $anomaly.today, $anomaly.severity, ([string]::Join('|', @($anomaly.reasons)))
@@ -980,6 +1089,7 @@ function Invoke-Scan {
         todayHours = $hours
         quota = $null
         router = $null
+        anomalySessions = @()
     }
     foreach ($e in @($cumByGroup.Values | Sort-Object { [string]$_.id })) {
         $up = @()
@@ -1002,6 +1112,12 @@ function Invoke-Scan {
         $metaOut[$k] = @{ title = $(if ($script:hideTitles) { '' } else { [string]$m.title }); project = [string]$m.project }
     }
     $data.sessionMeta = $metaOut
+    $profileSummaryStart = $scanSw.ElapsedMilliseconds
+    $data.projectInsights = @(Get-ProjectInsightSummary $records $heatmapRollup.projectDayCost)
+    Write-ScanLog ("scan project insights elapsed={0}ms" -f ($scanSw.ElapsedMilliseconds - $profileSummaryStart))
+    $profileAnomalyStart = $scanSw.ElapsedMilliseconds
+    $data.anomalySessions = @(Get-AnomalySessionSummary $records)
+    Write-ScanLog ("scan anomaly sessions elapsed={0}ms" -f ($scanSw.ElapsedMilliseconds - $profileAnomalyStart))
     $data.recommendations = Get-CostRecommendations $data $cfg
 
     # 数据质量：把来源完整性、未知模型、价格覆盖和缓存可观测性集中成一个可读评分
@@ -1423,8 +1539,11 @@ function Update-Worker {
             throw "worker exit $($script:worker.ExitCode)"
         }
         $handoffStartedAt = Get-Date
-        $bundle = [IO.File]::ReadAllText($script:workerOutput, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        $bundle = Read-WorkerJson $script:workerOutput
+        if ($null -eq $bundle) { throw 'worker bundle 为空' }
+        if ($script:workerPersistent -and [int]$bundle.protocolVersion -ne 1) { throw 'worker bundle 协议版本不支持' }
         if ($script:workerPersistent -and [string]$bundle.requestId -ne $script:workerRequestId) { throw '常驻扫描结果请求编号不匹配' }
+        if ($script:workerPersistent) { Assert-WorkerRecordTransfer $bundle.recordTransfer | Out-Null }
         $bundleReadMs = [math]::Round(((Get-Date) - $handoffStartedAt).TotalMilliseconds)
         if (-not $bundle.data -or -not $bundle.data.totals -or -not $bundle.data.todayTotals -or -not $bundle.data.heatmap -or $bundle.data.configError -or -not $bundle.config -or ($script:workerPersistent -and -not $bundle.recordTransfer) -or (-not $script:workerPersistent -and $null -eq $bundle.records)) { throw 'incomplete or invalid scan bundle' }
         $recordCandidate = Build-RecordCacheCandidate $bundle
@@ -1465,6 +1584,7 @@ function Update-Worker {
         $script:cfgCache = $config
         $script:cache = $bundle.data
         $script:snapshotData = $bundle.data
+        $script:archivedResponse = $bundle.archived
         $script:cacheTime = Get-Date
         $script:lastScanDurationMs = [math]::Round(($script:cacheTime - $script:lastScanStarted).TotalMilliseconds)
         Save-PeriodicBackup
@@ -1494,19 +1614,19 @@ function Update-Worker {
 }
 function Send-PersistentScanRequest {
     if (-not $script:worker -or $script:worker.HasExited -or $script:scanInFlight) { return }
-    Remove-Item -LiteralPath $script:workerOutput, "$($script:workerOutput).state", "$($script:workerOutput).history", "$($script:workerOutput).error", "$($script:workerOutput).timing", "$($script:workerOutput).busy" -Force -ErrorAction SilentlyContinue
+    Remove-WorkerArtifacts $script:workerOutput
     $script:workerRequestId = [guid]::NewGuid().ToString('N')
     $script:lastScanStarted = Get-Date
-    $tmpRequest = "$($script:workerRequestFile).$PID.tmp"
     $resume = [bool]$script:resumeScanPending
     try {
-        [IO.File]::WriteAllText($tmpRequest,(@{id=$script:workerRequestId;startedAt=$script:lastScanStarted.ToString('o');recordsReady=[bool]$script:recordCacheReady;recordCount=[int](@($script:recordsCache).Count);resume=$resume;routerRefresh=[bool]$script:routerRefreshRequested}|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
-        Move-Item -LiteralPath $tmpRequest -Destination $script:workerRequestFile -Force -ErrorAction Stop
+        $request = @{id=$script:workerRequestId;startedAt=$script:lastScanStarted.ToString('o');recordsReady=[bool]$script:recordCacheReady;recordCount=[int](@($script:recordsCache).Count);resume=$resume;routerRefresh=[bool]$script:routerRefreshRequested;protocolVersion=1}
+        Assert-WorkerRequest $request | Out-Null
+        Write-WorkerJsonAtomic $script:workerRequestFile $request 4
         $script:resumeScanPending = $false
         $script:scanInFlight = $true
         $script:workerError = ''; $script:workerErrorCode = ''
         $script:workerPeakBytes = 0L; $script:workerCpuSeconds = $null
-    } catch { Remove-Item -LiteralPath $tmpRequest -Force -ErrorAction SilentlyContinue; throw }
+    } catch { Remove-Item -LiteralPath $script:workerRequestFile -Force -ErrorAction SilentlyContinue; throw }
 }
 function Start-Scan {
     Update-Worker
@@ -1600,6 +1720,56 @@ function Handle-SystemResumeGap {
     return $true
 }
 
+$script:archivedAnalysisCache = $null
+$script:archivedAnalysisFingerprint = ''
+$script:archivedResponse = $null
+function Get-ArchivedAnalysisSummary {
+    Ensure-State
+    if (-not $script:overallRollupCache) { [void](Get-Data $false) }
+    $archivedFiles = @($script:fileState.GetEnumerator() | Where-Object { $_.Value.archived })
+    $parts = @{ modelDay=@{}; modelDayCost=@{}; modelDayRequests=@{}; projectDay=@{}; projectDayCost=@{}; projectDayRequests=@{}; records=0L }
+    $fingerprint = [string]$script:costCachePricingFingerprint + '|' + [string]$archivedFiles.Count + '|' + [string](($archivedFiles | ForEach-Object { @($_.Value.recs).Count } | Measure-Object -Sum).Sum)
+    if ($script:archivedAnalysisCache -and $script:archivedAnalysisFingerprint -eq $fingerprint) { return $script:archivedAnalysisCache }
+    foreach ($entry in $archivedFiles) {
+        foreach ($record in @($entry.Value.recs)) {
+            $day = [string]$record.day; if (-not $day) { continue }
+            $model = if ($record.model) { [string]$record.model } else { '(unknown)' }
+            $project = if ($record.project) { [string]$record.project } else { '(未关联项目)' }
+            $tokens = [long]($record.input + $record.output + $record.cacheRead + $record.cacheWrite)
+            $cost = 0.0; if ($record.model) { $costResult = Get-RecordCost $script:cfgCache (Get-RecordGroup $script:cfgCache ([string]$record.model)) $record; $cost = [double]$costResult[1] }
+            foreach ($pair in @(@($parts.modelDay,$model),@($parts.projectDay,$project))) { $map=$pair[0];$key=$pair[1];if(-not $map.ContainsKey($key)){$map[$key]=@{}};$map[$key][$day]=[long]$map[$key][$day]+$tokens }
+            foreach ($pair in @(@($parts.modelDayCost,$model),@($parts.projectDayCost,$project))) { $map=$pair[0];$key=$pair[1];if(-not $map.ContainsKey($key)){$map[$key]=@{}};$map[$key][$day]=[double]$map[$key][$day]+$cost }
+            foreach ($pair in @(@($parts.modelDayRequests,$model),@($parts.projectDayRequests,$project))) { $map=$pair[0];$key=$pair[1];if(-not $map.ContainsKey($key)){$map[$key]=@{}};$map[$key][$day]=[long]$map[$key][$day]+1 }
+            $parts.records++
+        }
+    }
+    $script:archivedAnalysisCache = [pscustomobject]$parts
+    $script:archivedAnalysisFingerprint = $fingerprint
+    return $script:archivedAnalysisCache
+}
+function ConvertTo-AnalysisRows($map,$costMap,$requestMap,[object[]]$dates) {
+    $rows=@()
+    foreach($key in $map.Keys){$values=@();$costs=@();$requests=@();foreach($day in $dates){$values += [long]$map[$key][$day];$costs += [math]::Round([double]$costMap[$key][$day],2);$requests += [long]$requestMap[$key][$day]};$rows += [ordered]@{name=[string]$key;members=@([string]$key);total=[long](($values|Measure-Object -Sum).Sum);values=$values;costs=$costs;requests=$requests}}
+    return @($rows|Sort-Object total -Descending)
+}
+function Get-ArchivedAnalysisResponse {
+    $part=ConvertTo-RollupData (Get-ArchivedAnalysisSummary)
+    $current=ConvertTo-RollupData $script:overallRollupCache
+    $modelDay=$part.modelDay; $modelDayCost=$part.modelDayCost; $modelDayRequests=$part.modelDayRequests
+    $projectDay=$part.projectDay; $projectDayCost=$part.projectDayCost; $projectDayRequests=$part.projectDayRequests
+    foreach($name in @('modelDay','modelDayCost','modelDayRequests','projectDay','projectDayCost','projectDayRequests')) {
+        $target=Get-Variable -Name $name -ValueOnly
+        $source=$current[$name]
+        if($source){Merge-RollupData $target $source}
+    }
+    $dates=@();for($i=181;$i-ge 0;$i--){$dates += (Get-Date).Date.AddDays(-$i).ToString('yyyy-MM-dd')}
+    $allRecords=[System.Collections.Generic.List[object]]::new(); foreach ($fileEntry in @($script:fileState.Values)) { if ($null -eq $fileEntry) { continue }; foreach ($fileRecord in @($fileEntry.recs)) { if ($null -ne $fileRecord) { $allRecords.Add($fileRecord) } } }; $allRecordArray = $allRecords.ToArray(); $projectInsights=@(Get-ProjectInsightSummary $allRecordArray $projectDayCost)
+    return [ordered]@{ok=$true;archivedRecords=[long]$part.records;days=$dates;modelRows=@(ConvertTo-AnalysisRows $modelDay $modelDayCost $modelDayRequests $dates);projectRows=@(ConvertTo-AnalysisRows $projectDay $projectDayCost $projectDayRequests $dates);projectInsights=@($projectInsights|Sort-Object tokens -Descending)}
+}
+function Get-ArchivedBundleSection {
+    try { return Get-ArchivedAnalysisResponse } catch { Write-ScanLog "archived analysis failed: $($_.Exception.Message)"; return $null }
+}
+
 if ($ScanOutput -and $PersistentWorker) {
     $ErrorActionPreference = 'Stop'
     $persistentMainStateFile = $stateFile
@@ -1631,7 +1801,7 @@ if ($ScanOutput -and $PersistentWorker) {
         }
         if (-not (Test-Path -LiteralPath $requestFile)) { Read-UsageSourceWatchEvents; Update-UsageSourceWatchSignal; Start-Sleep -Milliseconds 200; continue }
         $request = $null
-        try { $request = [IO.File]::ReadAllText($requestFile,[Text.Encoding]::UTF8)|ConvertFrom-Json; Remove-Item -LiteralPath $requestFile -Force -ErrorAction Stop } catch { Start-Sleep -Milliseconds 100; continue }
+        try { $request = Read-WorkerJson $requestFile; Assert-WorkerRequest $request | Out-Null; Remove-Item -LiteralPath $requestFile -Force -ErrorAction Stop; $script:badRequestReads = 0 } catch { $script:badRequestReads = [int]$script:badRequestReads + 1; if ($script:badRequestReads -ge 50) { Write-ScanLog ('worker request rejected after {0} reads: {1}' -f $script:badRequestReads, $_.Exception.Message); Remove-Item -LiteralPath $requestFile -Force -ErrorAction SilentlyContinue; $script:badRequestReads = 0 }; Start-Sleep -Milliseconds 100; continue }
         $requestId = [string]$request.id
         $workerRequestStarted = if ($request.startedAt) { [datetime]::Parse([string]$request.startedAt) } else { Get-Date }
         $script:routerRefreshRequested = [bool]$request.routerRefresh
@@ -1642,7 +1812,7 @@ if ($ScanOutput -and $PersistentWorker) {
             foreach ($sourceId in @($script:sourceWatchDirtyById.Keys)) { $script:sourceWatchDirtyById[$sourceId] = $true }
             Write-ScanLog 'system resume requested source inventory reconciliation'
         }
-        [IO.File]::WriteAllText("$ScanOutput.busy",(@{id=$requestId;startedAt=$workerRequestStarted.ToString('o')}|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+        Write-WorkerJsonAtomic "$ScanOutput.busy" @{id=$requestId;startedAt=$workerRequestStarted.ToString('o')} 4
         $script:persistentErrorCode = ''
         try {
             $baseStateHash = Get-WorkerFileFingerprint $persistentMainStateFile
@@ -1657,16 +1827,17 @@ if ($ScanOutput -and $PersistentWorker) {
             $script:persistentExpectedStateHash = Get-WorkerFileFingerprint $stateFile
             $script:persistentExpectedHistoryHash = Get-WorkerFileFingerprint $HistoryFile
             $recordTransfer = New-RecordTransfer $request
-            $bundle = @{ requestId = $requestId; baseStateFingerprint=$baseStateHash; baseHistoryFingerprint=$baseHistoryHash; data = $result; recordTransfer = $recordTransfer; sessionMeta = $script:sessionMeta; config = $script:cfgCache }
+            Assert-WorkerRecordTransfer $recordTransfer | Out-Null
+            $bundle = @{ protocolVersion = 1; requestId = $requestId; baseStateFingerprint=$baseStateHash; baseHistoryFingerprint=$baseHistoryHash; data = $result; archived = (Get-ArchivedBundleSection); recordTransfer = $recordTransfer; sessionMeta = $script:sessionMeta; config = $script:cfgCache }
             $bundleTmp = "$ScanOutput.$PID.tmp"
             Remove-Item -LiteralPath "$ScanOutput.state" -Force -ErrorAction SilentlyContinue
             if ($script:lastStateCheckpointed -and (Test-Path -LiteralPath $stateFile)) { Copy-Item -LiteralPath $stateFile -Destination "$ScanOutput.state" -Force }
             if (Test-Path -LiteralPath $HistoryFile) { Copy-Item -LiteralPath $HistoryFile -Destination "$ScanOutput.history" -Force }
             $bundleWriteStarted = Get-Date
-            [IO.File]::WriteAllText($bundleTmp,($bundle|ConvertTo-Json -Depth 12 -Compress),[Text.UTF8Encoding]::new($false))
+            Write-WorkerJsonAtomic $bundleTmp $bundle 12
             $bundleWriteMs=[math]::Round(((Get-Date)-$bundleWriteStarted).TotalMilliseconds)
             $bundleBytes=[long](Get-Item -LiteralPath $bundleTmp).Length
-            [IO.File]::WriteAllText("$ScanOutput.timing",(@{workerBootstrapMs=$script:persistentBootstrapMs;stateLoadMs=$script:persistentStateLoadMs;scanMs=$workerScanMs;bundleWriteMs=$bundleWriteMs;bundleBytes=$bundleBytes;recordTransferMode=$recordTransfer.mode;recordsTransferred=$recordTransfer.recordsTransferred}|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+            Write-WorkerJsonAtomic "$ScanOutput.timing" @{workerBootstrapMs=$script:persistentBootstrapMs;stateLoadMs=$script:persistentStateLoadMs;scanMs=$workerScanMs;bundleWriteMs=$bundleWriteMs;bundleBytes=$bundleBytes;recordTransferMode=$recordTransfer.mode;recordsTransferred=$recordTransfer.recordsTransferred} 4
             Move-Item -LiteralPath $bundleTmp -Destination $ScanOutput -Force -ErrorAction Stop
             $script:persistentBootstrapMs = 0
             $script:persistentStateLoadMs = 0
@@ -1674,7 +1845,7 @@ if ($ScanOutput -and $PersistentWorker) {
         } catch {
             $message=[string]$_.Exception.Message
             $code=if($script:persistentErrorCode){$script:persistentErrorCode}elseif($message.StartsWith('配置读取失败')){'config'}elseif($message.StartsWith('历史文件读取失败')){'history'}else{'scan'}
-            try{[IO.File]::WriteAllText("$ScanOutput.error",(@{requestId=$requestId;code=$code}|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))}catch{}
+            try { Write-WorkerJsonAtomic "$ScanOutput.error" @{requestId=$requestId;code=$code} 4 } catch { }
             Write-ScanLog "persistent worker failed: $message"
             Remove-Item -LiteralPath $privateState,$privateHistory,"$ScanOutput.busy" -Force -ErrorAction SilentlyContinue
             exit 1
@@ -1705,7 +1876,7 @@ if ($ScanOutput -and -not $PersistentWorker) {
         $result = Get-Data $true
         $scanMs = [math]::Round(((Get-Date) - $scanStartedAt).TotalMilliseconds)
         $timings = @{ workerBootstrapMs = $workerBootstrapMs; stateLoadMs = $stateLoadMs; scanMs = $scanMs }
-        $bundle = @{ baseStateFingerprint=$baseStateFingerprint; baseHistoryFingerprint=$baseHistoryFingerprint; data = $result; records = @($script:recordsCache); sessionMeta = $script:sessionMeta; config = $script:cfgCache; timings = $timings }
+        $bundle = @{ baseStateFingerprint=$baseStateFingerprint; baseHistoryFingerprint=$baseHistoryFingerprint; data = $result; archived = (Get-ArchivedBundleSection); records = @($script:recordsCache); sessionMeta = $script:sessionMeta; config = $script:cfgCache; timings = $timings }
         $bundleWriteStartedAt = Get-Date
         $tmp = "$ScanOutput.$PID.tmp"
         [IO.File]::WriteAllText($tmp, ($bundle | ConvertTo-Json -Depth 12 -Compress), [Text.UTF8Encoding]::new($false))
@@ -1926,6 +2097,11 @@ try {
             $result = @{ ok = $true; service = 'token-monitor'; ready = $ready; scanPending = [bool]$script:scanInFlight; scanError = [bool]$script:workerError; scanErrorCode = $script:workerErrorCode }
             $res.ContentType = 'application/json; charset=utf-8'
             [void](Send-Buf $res $utf8.GetBytes(($result | ConvertTo-Json -Compress)))
+        } elseif ($path -eq '/api/archived') {
+            if ($req.HttpMethod -ne 'GET') { $res.StatusCode=405; $buf=$utf8.GetBytes('{"ok":false,"error":"method not allowed"}') }
+            else { $payload = if ($null -ne $script:archivedResponse) { $script:archivedResponse } else { [ordered]@{ ok = $false; error = '归档统计尚未生成' } }; $buf=$utf8.GetBytes(($payload | ConvertTo-Json -Depth 8 -Compress)) }
+            $res.ContentType='application/json; charset=utf-8'
+            [void](Send-Buf $res $buf)
         } elseif ($path -eq '/api/data') {
             $d = Get-ApiData ($req.QueryString['refresh'] -eq '1')
             if ($null -eq $d) {
@@ -2103,16 +2279,28 @@ try {
                 $tmp = 0
                 if ([int]::TryParse($daysParam, [ref]$tmp) -and $tmp -gt 0) { $days = [math]::Min(366, $tmp) }
             }
-            if (@('model', 'project') -notcontains $dim -or -not $val) {
+            $fromDate = [string]$req.QueryString['from']
+            $toDate = [string]$req.QueryString['to']
+            $fromParsed = [datetime]::MinValue
+            $toParsed = [datetime]::MinValue
+            $rangeDays = $days
+            $hasCustomRange = $false
+            if ($fromDate -or $toDate) {
+                $hasCustomRange = [datetime]::TryParseExact($fromDate, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$fromParsed) -and [datetime]::TryParseExact($toDate, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$toParsed) -and $fromParsed -le $toParsed
+                if ($hasCustomRange) { $rangeDays = [math]::Min(366, [math]::Max(1, ($toParsed - $fromParsed).Days + 1)) }
+            }
+            if (@('model', 'project') -notcontains $dim -or -not $val -or (($fromDate -or $toDate) -and -not $hasCustomRange)) {
                 $res.StatusCode = 400
                 $buf = $utf8.GetBytes('{"ok":false,"error":"维度或值错误"}')
             } else {
                 if ($null -eq $script:cfgCache) { [void](Get-Data $false) }
                 $cutoff = (Get-Date).Date.AddDays(-($days - 1)).ToString('yyyy-MM-dd')
+                $rangeFrom = if ($hasCustomRange) { $fromParsed.ToString('yyyy-MM-dd') } else { $cutoff }
+                $rangeTo = if ($hasCustomRange) { $toParsed.ToString('yyyy-MM-dd') } else { (Get-Date).ToString('yyyy-MM-dd') }
                 # 支持 || 分隔的多值筛选（合并显示行的下钻要匹配多个原始名）
                 $vals = @($val -split '\|\|')
                 $rows = @($script:recordsCache | Where-Object {
-                    if (-not $_.day -or [string]$_.day -lt $cutoff) { return $false }
+                    if (-not $_.day -or [string]$_.day -lt $rangeFrom -or [string]$_.day -gt $rangeTo) { return $false }
                     foreach ($v in $vals) {
                         if ($dim -eq 'model') {
                             if ($v -eq '(unknown)') { if (-not [string]$_.model) { return $true } }
@@ -2169,7 +2357,7 @@ try {
                 }
                 $dayList = @($dayList | Sort-Object { $_.tokens } -Descending | Select-Object -First 5)
                 $payload = [ordered]@{
-                    dimension = $dim; value = $val; days = $days
+                    dimension = $dim; value = $val; days = $rangeDays; from = $rangeFrom; to = $rangeTo
                     tokens = $total; requests = $requests; costCny = [math]::Round($cost, 2)
                     sessions = $sessList; topDays = $dayList
                 }

@@ -353,16 +353,26 @@ function Load-State {
         if ($s.files) {
             $priceFingerprintNames = @('costPricingFingerprint','firstCostPricingFingerprint','cacheSavingPricingFingerprint','firstCacheSavingPricingFingerprint')
             $priceFingerprintTable = @($s.pricingFingerprintTable)
+            # 价格指纹展开是冷启动热点：Add-Member 单次约 0.8ms/条，上万条记录要近 20 秒。
+            # 改复用同一组 PSNoteProperty 实例（属性只读，可安全共享）并直接挂到对象上。
+            $pricePropertyCache = @{}
             $loadedFileState = @{}
             foreach ($p in $s.files.PSObject.Properties) {
                 $v = $p.Value
                 $records = @($v.recs)
                 foreach ($record in $records) {
                     if (-not $record -or -not $record.PSObject.Properties['priceRefs']) { continue }
-                    $refs = @($record.priceRefs)
+                    $refs = $record.priceRefs
                     for ($i = 0; $i -lt $priceFingerprintNames.Count -and $i -lt $refs.Count; $i++) {
                         $index = [int]$refs[$i]
-                        if ($index -ge 0 -and $index -lt $priceFingerprintTable.Count) { $record | Add-Member -Force -NotePropertyName $priceFingerprintNames[$i] -NotePropertyValue ([string]$priceFingerprintTable[$index]) }
+                        if ($index -lt 0 -or $index -ge $priceFingerprintTable.Count) { continue }
+                        $cacheKey = "$i|$index"
+                        $noteProperty = $pricePropertyCache[$cacheKey]
+                        if (-not $noteProperty) {
+                            $noteProperty = New-Object System.Management.Automation.PSNoteProperty($priceFingerprintNames[$i], [string]$priceFingerprintTable[$index])
+                            $pricePropertyCache[$cacheKey] = $noteProperty
+                        }
+                        $record.PSObject.Properties.Add($noteProperty)
                     }
                     $record.PSObject.Properties.Remove('priceRefs')
                 }

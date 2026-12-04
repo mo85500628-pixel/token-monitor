@@ -13,7 +13,7 @@ test('本地日志持续变更期间扫描服务稳定运行', { timeout: soakMs
   const temp = fs.mkdtempSync(path.join(root, '.soak-'));
   const app = path.join(temp, 'app'), home = path.join(temp, 'home'), appdata = path.join(temp, 'appdata');
   for (const dir of [app, home, appdata]) fs.mkdirSync(dir);
-  const files = ['MonitorServer.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1', 'monitor-sources.ps1', 'pricing-history.ps1', 'backup-management.ps1', 'heatmap-rollups.ps1', 'commit-recovery.ps1', 'monitor-config.json', 'monitor-ui.html', 'heatmap-config.json', 'heatmap-notes.json', 'router-usage.js', 'token-ledger.js'];
+  const files = ['MonitorServer.ps1', 'monitor-worker-protocol.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1', 'monitor-sources.ps1', 'pricing-history.ps1', 'backup-management.ps1', 'heatmap-rollups.ps1', 'commit-recovery.ps1', 'monitor-config.json', 'monitor-ui.html', 'heatmap-config.json', 'heatmap-notes.json', 'router-usage.js', 'token-ledger.js'];
   for (const name of files) fs.copyFileSync(path.join(root, name), path.join(app, name));
   const configPath = path.join(app, 'monitor-config.json');
   const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
