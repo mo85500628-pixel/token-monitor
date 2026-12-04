@@ -132,6 +132,38 @@
       }
     },
     {
+      "id": "anthropic",
+      "label": "Anthropic（Claude）",
+      "plan": "Anthropic 官方 API 按量费率（Haiku 5.5，≤100K 档）",
+      "match": ["claude-haiku-5.5"],
+      "quotaMonthlyTokens": 0,
+      "quotaKind": "payg",
+      "trackCache": true,
+      "currency": "USD",
+      "pricing": {
+        "models": [
+          { "match": "claude-haiku-5.5", "input": 0.10, "cacheRead": 0.01, "cacheWrite": 0.125, "output": 0.50 }
+        ],
+        "default": null
+      }
+    },
+    {
+      "id": "zhipu",
+      "label": "智谱 GLM（Z.ai）",
+      "plan": "Z.ai 官方标准价按量费率（GLM-5.3-Flash）",
+      "match": ["glm-5.3-flash"],
+      "quotaMonthlyTokens": 0,
+      "quotaKind": "payg",
+      "trackCache": true,
+      "currency": "USD",
+      "pricing": {
+        "models": [
+          { "match": "glm-5.3-flash", "input": 0.15, "cacheRead": 0.03, "output": 0.50 }
+        ],
+        "default": null
+      }
+    },
+    {
       "id": "deepseek",
       "label": "DeepSeek（myapi 按量）",
       "plan": "DeepSeek 按量计费",

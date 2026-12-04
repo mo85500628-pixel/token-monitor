@@ -85,7 +85,7 @@ function Read-ClaudeUsageFile($file, $projects) {
 function Read-CodexUsageFile($file, $projects) {
     $path = $file.FullName
     $cached = if ($script:fileState.ContainsKey($path)) { $script:fileState[$path] } else { $null }
-    if ($cached -and -not $cached.archived -and $cached.kind -eq 'codex' -and $cached.size -eq $file.Length -and $cached.writeTicks -eq $file.LastWriteTimeUtc.Ticks -and $cached.creationTicks -eq $file.CreationTimeUtc.Ticks) {
+    if ($cached -and -not $cached.archived -and $cached.kind -eq 'codex' -and $cached.codexParser -eq 2 -and $cached.size -eq $file.Length -and $cached.writeTicks -eq $file.LastWriteTimeUtc.Ticks -and $cached.creationTicks -eq $file.CreationTimeUtc.Ticks) {
         if (Ensure-UsageRecordEventIds ([object[]]$cached.recs)) {
             $script:recordChanges[$path] = @{ mode = 'replace' }
             $script:stateDirty = $true
@@ -95,26 +95,49 @@ function Read-CodexUsageFile($file, $projects) {
     $script:overallRollupInvalidated = $true
     $fileRecords = @()
     $invalidRecords = 0
-    $last = $null
-    foreach ($line in [IO.File]::ReadLines($path)) { if ($line.Contains('"token_count"')) { $last = $line } }
-    if ($last) {
-        try {
-            $j = $last | ConvertFrom-Json
-            $usage = $j.payload.info.total_token_usage
-            if ($usage) {
-                $fileRecords = @([pscustomobject]@{
-                    eventId = 'token-count'; tool = 'Codex'; sourceFile = $path; model = 'gpt-5'; day = $file.LastWriteTime.ToString('yyyy-MM-dd')
-                    session = $file.BaseName; project = ''
-                    input = [long]$usage.input_tokens; output = [long]$usage.output_tokens
-                    cacheRead = [long]$usage.cached_input_tokens; cacheWrite = 0
-                })
+    $segmentMarks = [System.Collections.Generic.List[object]]::new()
+    $currentModel = '(unknown)'
+    $pendingUsage = $null
+    foreach ($line in [IO.File]::ReadLines($path)) {
+        if ($line.Contains('turn_context')) {
+            $nextModel = ''
+            try { $turn = $line | ConvertFrom-Json; if ($turn.type -eq 'turn_context' -and $turn.payload -and $turn.payload.model) { $nextModel = [string]$turn.payload.model } } catch { $invalidRecords++ }
+            if ($nextModel -and $nextModel -ne $currentModel) {
+                if ($pendingUsage) { $segmentMarks.Add([pscustomobject]@{ model = $currentModel; line = $pendingUsage }) }
+                $pendingUsage = $null
+                $currentModel = $nextModel
             }
-        } catch { $invalidRecords++ }
+            continue
+        }
+        if ($line.Contains('total_token_usage')) { $pendingUsage = $line }
     }
+    if ($pendingUsage) { $segmentMarks.Add([pscustomobject]@{ model = $currentModel; line = $pendingUsage }) }
+    $segments = [ordered]@{}
+    $prevInput = 0L; $prevOutput = 0L; $prevCached = 0L
+    foreach ($mark in $segmentMarks) {
+        $usage = $null
+        try { $usage = ($mark.line | ConvertFrom-Json).payload.info.total_token_usage } catch { $invalidRecords++; continue }
+        if (-not $usage) { continue }
+        $totalInput = [long]$usage.input_tokens; $totalOutput = [long]$usage.output_tokens; $totalCached = [long]$usage.cached_input_tokens
+        $deltaInput = $totalInput - $prevInput; $deltaOutput = $totalOutput - $prevOutput; $deltaCached = $totalCached - $prevCached
+        if ($deltaInput -lt 0 -or $deltaOutput -lt 0 -or $deltaCached -lt 0) { $deltaInput = $totalInput; $deltaOutput = $totalOutput; $deltaCached = $totalCached }
+        $prevInput = $totalInput; $prevOutput = $totalOutput; $prevCached = $totalCached
+        $key = [string]$mark.model
+        if (-not $segments.Contains($key)) { $segments[$key] = @{ input = 0L; output = 0L; cacheRead = 0L } }
+        $segments[$key].input += [math]::Max(0L, $deltaInput - $deltaCached)
+        $segments[$key].output += $deltaOutput
+        $segments[$key].cacheRead += $deltaCached
+    }
+    $day = $file.LastWriteTime.ToString('yyyy-MM-dd')
+    $fileRecords = @(foreach ($key in $segments.Keys) {
+        $segment = $segments[$key]
+        if ($segment.input -eq 0 -and $segment.output -eq 0 -and $segment.cacheRead -eq 0) { continue }
+        [pscustomobject]@{ eventId = 'token-count:' + $key; tool = 'Codex'; sourceFile = $path; model = $key; day = $day; session = $file.BaseName; project = ''; input = [long]$segment.input; output = [long]$segment.output; cacheRead = [long]$segment.cacheRead; cacheWrite = 0 }
+    })
     if ($cached -and -not $cached.archived) { Copy-UsageCostMetadata @($cached.recs) ([object[]]$fileRecords) ([string]$script:pricingVersion.effectiveFrom) }
     $changeMode = if ($cached -and -not $cached.archived) { 'replace' } else { 'add' }
     $script:recordChanges[$path] = @{ mode = $changeMode }
-    $script:fileState[$path] = @{ kind = 'codex'; size = [long]$file.Length; pos = 0L; recs = $fileRecords; invalidRecords = $invalidRecords; invalidRecordsKnown = $true; project = ''; writeTicks = $file.LastWriteTimeUtc.Ticks; creationTicks = $file.CreationTimeUtc.Ticks; heatmapRollup = $null; heatmapRollupFingerprint = ''; heatmapRollupCount = 0; heatmapRollupAppendStart = -1; archived = $false }
+    $script:fileState[$path] = @{ kind = 'codex'; codexParser = 2; size = [long]$file.Length; pos = 0L; recs = $fileRecords; invalidRecords = $invalidRecords; invalidRecordsKnown = $true; project = ''; writeTicks = $file.LastWriteTimeUtc.Ticks; creationTicks = $file.CreationTimeUtc.Ticks; heatmapRollup = $null; heatmapRollupFingerprint = ''; heatmapRollupCount = 0; heatmapRollupAppendStart = -1; archived = $false }
     $script:stateDirty = $true
     return ,$fileRecords
 }

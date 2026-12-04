@@ -458,11 +458,11 @@ test('多文件多来源统计缓存与全量重扫一致', {timeout:180000}, ()
     assert.equal(sourceDiagnostics['claude-code'].records,2);assert.equal(sourceDiagnostics['claude-code'].invalidRecords,1,'格式异常记录应显示在来源诊断中');assert.equal(sourceDiagnostics['claude-code'].invalidRecordsKnown,true);
     assert.equal(sourceDiagnostics.codex.status,'ok');assert.equal(sourceDiagnostics.codex.records,1);assert.equal(sourceDiagnostics.codex.invalidRecordsKnown,true);
     assert.deepEqual(Object.keys(data.byTool).sort(),['Claude Code','Codex','Kimi Code']);
-    assert.ok(data.costByGroup.find(g=>g.id==='gpt').unpricedModels.includes('gpt-5'),'Codex 模型应走配置分组但保持未定价');
+    assert.ok(data.costByGroup.find(g=>g.id==='unknown').unpricedModels.includes('(unknown)'),'Codex 日志缺少模型标记时应进入未分类组，不得沿用写死的模型名');
     assert.ok(data.costByGroup.find(g=>g.id==='unknown').unpricedModels.includes('claude-test'),'未知 Claude 模型应进入安全回退组');
     const preserveFirstConfig=JSON.parse(fs.readFileSync(path.join(app,'monitor-config.json'),'utf8'));preserveFirstConfig.runtime.pricingHistoryMode='preserve-first';fs.writeFileSync(path.join(app,'monitor-config.json'),JSON.stringify(preserveFirstConfig));
     const preserveFirstStatePath=path.join(app,'monitor-state.json'),preserveFirstState=JSON.parse(fs.readFileSync(preserveFirstStatePath,'utf8'));preserveFirstState.overallRollupFingerprint='legacy-rollup';for(const file of Object.values(preserveFirstState.files)){file.heatmapRollup=null;file.heatmapRollupFingerprint='';file.heatmapRollupCount=0}fs.writeFileSync(preserveFirstStatePath,JSON.stringify(preserveFirstState));
-    const preservedUnpriced=scan();assert.equal(preservedUnpriced.pricing.mode,'preserve-first');assert.equal(preservedUnpriced.totals.requests,24*35+2+1);assert.ok(preservedUnpriced.costByGroup.find(g=>g.id==='gpt').unpricedModels.includes('gpt-5'));assert.ok(preservedUnpriced.costByGroup.find(g=>g.id==='unknown').unpricedModels.includes('claude-test'));compareFull(preservedUnpriced,false);
+    const preservedUnpriced=scan();assert.equal(preservedUnpriced.pricing.mode,'preserve-first');assert.equal(preservedUnpriced.totals.requests,24*35+2+1);assert.ok(preservedUnpriced.costByGroup.find(g=>g.id==='unknown').unpricedModels.includes('(unknown)'));assert.ok(preservedUnpriced.costByGroup.find(g=>g.id==='unknown').unpricedModels.includes('claude-test'));compareFull(preservedUnpriced,false);
     const restoreCurrentConfig=JSON.parse(fs.readFileSync(path.join(app,'monitor-config.json'),'utf8'));restoreCurrentConfig.runtime.pricingHistoryMode='current';fs.writeFileSync(path.join(app,'monitor-config.json'),JSON.stringify(restoreCurrentConfig));data=scan();compareFull(data);
     const validSourceConfig=fs.readFileSync(path.join(app,'monitor-config.json'),'utf8'),unsafeSourceConfig=JSON.parse(validSourceConfig);unsafeSourceConfig.sources[0].parser="Invoke-Expression; Set-Content -LiteralPath 'parser-command-ran' 'bad'";fs.writeFileSync(path.join(app,'monitor-config.json'),JSON.stringify(unsafeSourceConfig));
     const rejectedParser=spawnSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',path.join(app,'MonitorServer.ps1'),'-Port','18701','-ScanOutput',out,'-OfflineScan'],{env,encoding:'utf8',timeout:60000});assert.notEqual(rejectedParser.status,0,'未登记解析器必须被白名单拒绝');assert.equal(fs.existsSync(path.join(app,'parser-command-ran')),false,'来源配置不能执行任意 PowerShell');fs.writeFileSync(path.join(app,'monitor-config.json'),validSourceConfig);data=scan();assert.equal(data.diagnostics.sources.find(s=>s.id==='codex').status,'ok');
@@ -1015,6 +1015,39 @@ test('Kimi agents 目录下的日志按真实 session 目录归类', () => {
   } finally { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
 });
 
+
+test('Codex 用量逐段归入 turn_context 中的真实模型', { timeout: 120000 }, () => {
+  const temp = fs.mkdtempSync(path.join(root, '.regression-codex-model-'));
+  const app = path.join(temp, 'app'), home = path.join(temp, 'home'), appdata = path.join(temp, 'appdata');
+  for (const dir of [app, home, appdata]) fs.mkdirSync(dir);
+  const names = ['MonitorServer.ps1', 'monitor-worker-protocol.ps1', 'monitor-runtime.ps1', 'monitor-common.ps1', 'monitor-sources.ps1', 'pricing-history.ps1', 'backup-management.ps1', 'heatmap-rollups.ps1', 'commit-recovery.ps1', 'monitor-config.json', 'heatmap-config.json', 'heatmap-notes.json', 'router-usage.js', 'token-ledger.js'];
+  for (const name of names) if (fs.existsSync(path.join(root, name))) fs.copyFileSync(path.join(root, name), path.join(app, name));
+  const configPath = path.join(app, 'monitor-config.json'), config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  config.runtime.pricingHistoryMode = 'current';
+  config.runtime.backupMirrorPath = path.join(temp, 'mirror');
+  config.sources = config.sources.filter(s => s.id === 'codex');
+  fs.writeFileSync(configPath, JSON.stringify(config));
+  const sessionDir = path.join(home, '.codex', 'sessions', '2026', '12', '04');
+  fs.mkdirSync(sessionDir, { recursive: true });
+  const row = value => JSON.stringify(value) + String.fromCharCode(10);
+  const context = model => row({ type: 'turn_context', payload: { model } });
+  const tokens = (input, output, cached) => row({ type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: input, output_tokens: output, cached_input_tokens: cached } } } });
+  const emptyInfo = row({ type: 'event_msg', payload: { type: 'token_count', info: null } });
+  fs.writeFileSync(path.join(sessionDir, 'mixed.jsonl'), context('token:glm-5.3-flash') + tokens(100, 10, 0) + tokens(300, 30, 50) + context('gpt-6.1-terra') + emptyInfo + tokens(600, 60, 150));
+  const output = path.join(app, 'result.json');
+  const run = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(app, 'MonitorServer.ps1'), '-Port', '18720', '-ScanOutput', output, '-OfflineScan'], { env: { ...process.env, USERPROFILE: home, HOME: home, APPDATA: appdata }, encoding: 'utf8', timeout: 90000 });
+  try {
+    assert.equal(run.status, 0, `${run.stdout}${run.stderr}`);
+    const data = JSON.parse(fs.readFileSync(output, 'utf8')).data;
+    const modelRow = name => (Array.isArray(data.byModel) ? data.byModel.find(item => item.name === name) : data.byModel[name]);
+    assert.equal(modelRow('token:glm-5.3-flash').totalTokens, 330, JSON.stringify(data.byModel));
+    assert.equal(modelRow('gpt-6.1-terra').totalTokens, 330, JSON.stringify(data.byModel));
+    assert.equal(modelRow('gpt-5'), undefined, 'Codex 不得再写死 gpt-5 模型名');
+    assert.equal(data.totals.totalTokens, 660);
+    assert.equal(data.costByGroup.find(g => g.id === 'zhipu').unpricedModels.length, 0, 'GLM-5.3-Flash 应按官方标准价计费');
+    assert.equal(data.costByGroup.find(g => g.id === 'gpt').unpricedModels.length, 0, 'gpt-6.1-terra 应按已配置价格计费');
+  } finally { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+});
 
 test('worker 交接协议校验和原子 JSON 写入', () => {
   const temp = fs.mkdtempSync(path.join(root, '.regression-worker-protocol-'));

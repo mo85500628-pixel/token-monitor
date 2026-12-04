@@ -1092,8 +1092,7 @@ function Invoke-Scan {
         anomalySessions = @()
     }
     foreach ($e in @($cumByGroup.Values | Sort-Object { [string]$_.id })) {
-        $up = @()
-        foreach ($m in @($e.unpriced)) { $up += [string]$m }
+        $up = @(@($e.unpriced) | ForEach-Object { [string]$_ } | Sort-Object -Unique)
         $data.costByGroup += [ordered]@{
             id = $e.id; label = $e.label; currency = $e.currency
             cost = [math]::Round($e.cost, 4); cny = [math]::Round($e.cny, 2)
@@ -1200,7 +1199,7 @@ function Invoke-Scan {
         $cost = $(if ($st) { [double]$st.cost } else { 0.0 })
         $cny = $(if ($st) { [double]$st.cny } else { 0.0 })
         $unpriced = @()
-        if ($st) { foreach ($m in @($st.unpriced)) { $unpriced += [string]$m } }
+        if ($st) { $unpriced = @(@($st.unpriced) | ForEach-Object { [string]$_ } | Sort-Object -Unique) }
         $q = [long]$g.quotaMonthlyTokens
         $pct = $(if ($q -gt 0) { [math]::Round(100.0 * $used / $q, 2) } else { $null })
         $warnAt = [long]($q * $g.warnFraction)
