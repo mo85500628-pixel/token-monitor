@@ -1176,6 +1176,17 @@
           </div>
         </div>
         <div id="simResultArea"></div>
+
+        <div class="section-head">
+          <h2>工具与项目缓存效率诊断榜</h2>
+          <span>识别缓存命中率偏低的高消耗工具或项目，优化提示词前缀与上下文清理节奏</span>
+        </div>
+        <div class="table-card">
+          <table>
+            <thead><tr><th>维度 / 名称</th><th>总 Token</th><th>缓存命中率</th><th>请求数</th><th>诊断建议</th></tr></thead>
+            <tbody id="finopsEfficiencyTable"></tbody>
+          </table>
+        </div>
       </section>
 
       <!-- 5. 9router, Quality & Export -->
@@ -1336,6 +1347,8 @@ const api = {
       : Promise.resolve({ ok: false, error: '需在原生桌面端联网查询余额' }),
   exportData: (format, dimension, redact) => safeInvoke('cmd_export_data', { format, dimension: dimension || null, redact: Boolean(redact) }),
   toggleHud: (visible = null) => safeInvoke('cmd_toggle_hud', { visible }),
+  setAppearance: mode => hasTauri ? safeInvoke('cmd_set_appearance', { mode }) : Promise.resolve({ ok: true }),
+  pickFolder: () => hasTauri ? safeInvoke('cmd_pick_folder') : Promise.resolve({ ok: false, path: '' }),
 };
 
 let state = { data: null, activeView: 'overview', simInitialized: false };
@@ -1385,15 +1398,23 @@ let state = { data: null, activeView: 'overview', simInitialized: false };
 // Appearance toggle
 (function initAppearance() {
   const saved = localStorage.getItem('tm-appearance') || 'dark';
-  const apply = mode => {
+  const apply = (mode, syncBackend = false) => {
     document.documentElement.setAttribute('data-appearance', mode);
     localStorage.setItem('tm-appearance', mode);
     document.querySelectorAll('#appearanceSeg button').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+    if (syncBackend) api.setAppearance(mode);
   };
-  apply(saved);
+  apply(saved, false);
+  if (hasTauri) {
+    api.getConfig().then(c => {
+      if (c?.appearance && (c.appearance === 'dark' || c.appearance === 'light')) {
+        apply(c.appearance, false);
+      }
+    });
+  }
   document.getElementById('appearanceSeg').addEventListener('click', e => {
     const btn = e.target.closest('button[data-mode]');
-    if (btn) apply(btn.dataset.mode);
+    if (btn) apply(btn.dataset.mode, true);
   });
 })();
 
@@ -1833,6 +1854,19 @@ function render(d) {
     }
   }
 
+  const effRows = d.finops?.efficiencyDiagnostics || [];
+  const effEl = document.getElementById('finopsEfficiencyTable');
+  if (effEl) {
+    effEl.innerHTML = effRows.map(e => `
+      <tr>
+        <td><span class="tag info" style="margin-right:6px">${e.kind === 'tool' ? '工具' : '项目'}</span><b>${esc(e.name)}</b></td>
+        <td>${fmtTokens(e.totalTokens)}</td>
+        <td><span class="tag ${e.status}">${e.cacheTracked ? e.cacheHitRate + '%' : '未追踪'}</span></td>
+        <td>${e.requests}</td>
+        <td style="text-align:right;color:var(--fg-secondary)">${esc(e.advice)}</td>
+      </tr>`).join('') || '<tr><td colspan="5" class="empty">暂无诊断数据</td></tr>';
+  }
+
   // 5. Anomalies & Sessions
   const anomalies = d.anomalySessions || [];
   document.getElementById('anomalyTable').innerHTML = anomalies.map(a => `
@@ -1963,6 +1997,8 @@ async function loadSettings() {
       const models = Array.isArray(g.pricing?.models) ? g.pricing.models : [];
       const canDelete = g.id !== primaryId;
       const hasKey = Boolean(configuredKeysMap[g.id]);
+      const qVal = Number(g.quotaMonthlyTokens || 0);
+      const feeVal = Number(g.memberFeeCny || 0);
       return `
       <div class="table-card">
         <table>
@@ -1976,8 +2012,11 @@ async function loadSettings() {
               <th>Input</th>
               <th>Output</th>
               <th>
-                <div style="display:flex;align-items:center;justify-content:flex-end;gap:6px">
-                  <span>Cache Read</span>
+                <div style="display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap">
+                  <span>月额度</span>
+                  <input type="number" min="0" step="1000000" class="price-cell-input group-quota-input" style="width:94px" data-group="${esc(g.id)}" data-qfield="quotaMonthlyTokens" value="${qVal}" title="月度额度 Tokens（0 表示不限）">
+                  <span>月费¥</span>
+                  <input type="number" min="0" step="1" class="price-cell-input group-quota-input" style="width:62px" data-group="${esc(g.id)}" data-qfield="memberFeeCny" value="${feeVal}" title="订阅月费 CNY">
                   <button class="btn ghost" style="height:24px;padding:0 8px;font-size:11.5px" data-bal-key="${esc(g.id)}">余额 API</button>
                   <button class="btn ghost" style="height:24px;padding:0 8px;font-size:11.5px" data-add-model="${esc(g.id)}" data-group-label="${esc(g.label)}">+ 模型</button>
                   ${canDelete ? `<button class="btn ghost danger" style="height:24px;padding:0 8px;font-size:11.5px" data-del-provider="${esc(g.id)}" data-group-label="${esc(g.label)}">移除</button>` : ''}
@@ -2172,9 +2211,34 @@ function openAddModelDrawer(groupId, groupLabel) {
 }
 
 function openAddSourceDrawer() {
+  const PRESETS = {
+    custom: { tool: '', root: '', filter: '*.jsonl', parser: 'generic-jsonl' },
+    cursor: { tool: 'Cursor', root: '{home}\\AppData\\Roaming\\Cursor\\logs', filter: '*.jsonl', parser: 'generic-jsonl' },
+    cline: { tool: 'Cline', root: '{home}\\AppData\\Roaming\\Code\\User\\globalStorage\\saoudrizwan.claude-dev\\tasks', filter: '*.json', parser: 'generic-jsonl' },
+    windsurf: { tool: 'Windsurf', root: '{home}\\.codeium\\windsurf', filter: '*.jsonl', parser: 'generic-jsonl' },
+    claude: { tool: 'Claude Code', root: '{home}\\.claude\\projects', filter: '*.jsonl', parser: 'claude-jsonl' },
+    codex: { tool: 'Codex', root: '{home}\\.codex\\sessions', filter: '*.jsonl', parser: 'codex-jsonl' },
+  };
   openInspector('接入新本地数据源', `
+    <div class="form-field">
+      <label>快捷工具预设（可选）</label>
+      <select id="nsPreset">
+        <option value="custom">自定义工具 / 中转日志</option>
+        <option value="cursor">Cursor（通用 JSONL）</option>
+        <option value="cline">Cline (VS Code 扩展)</option>
+        <option value="windsurf">Windsurf</option>
+        <option value="claude">Claude Code</option>
+        <option value="codex">OpenAI Codex CLI</option>
+      </select>
+    </div>
     <div class="form-field"><label>工具名称</label><input id="nsTool" placeholder="例如：Cursor / Cline / 自建代理"></div>
-    <div class="form-field"><label>日志根目录路径（支持 {home}）</label><input id="nsRoot" placeholder="例如：{home}\\.my-ai-tool\\logs"></div>
+    <div class="form-field">
+      <label>日志根目录路径（支持 {home}）</label>
+      <div style="display:flex;gap:8px">
+        <input id="nsRoot" style="flex:1" placeholder="例如：{home}\\.my-ai-tool\\logs">
+        ${hasTauri ? '<button class="btn" id="nsBrowse" type="button" style="height:36px;flex:none">浏览目录…</button>' : ''}
+      </div>
+    </div>
     <div class="form-grid-2">
       <div class="form-field"><label>文件匹配</label><input id="nsFilter" value="*.jsonl"></div>
       <div class="form-field"><label>日志解析格式</label>
@@ -2190,6 +2254,26 @@ function openAddSourceDrawer() {
     <div id="nsErr" style="color:var(--red);font-size:12px"></div>
     <button class="btn primary" style="height:36px;justify-content:center" id="nsSubmit">接入并立即扫描</button>
   `);
+  document.getElementById('nsPreset')?.addEventListener('change', e => {
+    const p = PRESETS[e.target.value];
+    if (!p) return;
+    if (p.tool) document.getElementById('nsTool').value = p.tool;
+    if (p.root) document.getElementById('nsRoot').value = p.root;
+    document.getElementById('nsFilter').value = p.filter;
+    document.getElementById('nsParser').value = p.parser;
+  });
+  document.getElementById('nsBrowse')?.addEventListener('click', async e => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = '选择中…';
+    try {
+      const r = await api.pickFolder();
+      if (r?.ok && r.path) document.getElementById('nsRoot').value = r.path;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '浏览目录…';
+    }
+  });
   document.getElementById('nsSubmit')?.addEventListener('click', async () => {
     const errEl = document.getElementById('nsErr');
     errEl.textContent = '';
@@ -2223,7 +2307,8 @@ document.getElementById('btnSaveSettings')?.addEventListener('click', async () =
   btn.disabled = true;
   try {
     const groupMap = new Map();
-    document.querySelectorAll('.price-cell-input').forEach(inp => {
+    const quotaMap = new Map();
+    document.querySelectorAll('.price-cell-input[data-match]').forEach(inp => {
       const gid = inp.dataset.group;
       const match = inp.dataset.match;
       const field = inp.dataset.field;
@@ -2232,7 +2317,18 @@ document.getElementById('btnSaveSettings')?.addEventListener('click', async () =
       if (!mMap.has(match)) mMap.set(match, { match });
       mMap.get(match)[field] = Number(inp.value) || 0;
     });
-    const groups = [...groupMap.entries()].map(([id, mMap]) => ({ id, models: [...mMap.values()] }));
+    document.querySelectorAll('.group-quota-input').forEach(inp => {
+      const gid = inp.dataset.group;
+      const qfield = inp.dataset.qfield;
+      if (!quotaMap.has(gid)) quotaMap.set(gid, {});
+      quotaMap.get(gid)[qfield] = Number(inp.value) || 0;
+    });
+    const allGroupIds = new Set([...groupMap.keys(), ...quotaMap.keys()]);
+    const groups = [...allGroupIds].map(id => ({
+      id,
+      ...(quotaMap.get(id) || {}),
+      models: groupMap.has(id) ? [...groupMap.get(id).values()] : [],
+    }));
     const payload = {
       usdToCny: Number(document.getElementById('setUsdToCny').value) || 7.1,
       pricingHistoryMode: document.getElementById('setPricingMode').value,

@@ -1,10 +1,24 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-appearance="dark">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Token Monitor HUD</title>
 <style>
+  :root, html[data-appearance="dark"] {
+    --cap-bg: rgba(18, 20, 26, .92);
+    --cap-border: rgba(255, 255, 255, .15);
+    --cap-fg: #f5f5f7;
+    --cap-sub: #a1a1a6;
+    --cap-close: rgba(255, 255, 255, .07);
+  }
+  html[data-appearance="light"] {
+    --cap-bg: rgba(255, 255, 255, .94);
+    --cap-border: rgba(0, 0, 0, .13);
+    --cap-fg: #1d1d1f;
+    --cap-sub: #515154;
+    --cap-close: rgba(0, 0, 0, .06);
+  }
   * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
   html, body {
     margin: 0;
@@ -21,18 +35,20 @@
     height: 42px;
     padding: 0 12px 0 13px;
     border-radius: 999px;
-    background: rgba(18, 20, 26, .92);
-    border: 1px solid rgba(255, 255, 255, .15);
+    background: var(--cap-bg);
+    border: 1px solid var(--cap-border);
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 9px;
-    color: #f5f5f7;
+    color: var(--cap-fg);
     cursor: grab;
     transition: border-color .22s, background .22s;
   }
   .capsule.pulse { border-color: rgba(100, 210, 255, .75); background: rgba(20, 30, 46, .95); }
   .capsule.warn { border-color: rgba(255, 159, 10, .75); background: rgba(36, 26, 14, .95); }
+  html[data-appearance="light"] .capsule.pulse { background: rgba(232, 244, 255, .96); }
+  html[data-appearance="light"] .capsule.warn { background: rgba(255, 246, 232, .96); }
   .num { font-variant-numeric: tabular-nums; }
 
   .dot {
@@ -53,16 +69,16 @@
     gap: 3px;
   }
   .row1 { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .row2 { font-size: 10.5px; color: #a1a1a6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .capsule.warn .row2 { color: #ffb340; }
+  .row2 { font-size: 10.5px; color: var(--cap-sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .capsule.warn .row2 { color: #e08600; }
 
   .close-btn {
     width: 20px;
     height: 20px;
     border: none;
     border-radius: 50%;
-    background: rgba(255,255,255,.07);
-    color: #a1a1a6;
+    background: var(--cap-close);
+    color: var(--cap-sub);
     font-size: 11px;
     cursor: pointer;
     display: grid;
@@ -131,8 +147,22 @@ document.getElementById('btnHide').addEventListener('click', e => {
   if (invoke) invoke('cmd_toggle_hud', { visible: false });
 });
 
-if (listen) listen('scan-updated', ev => render(ev.payload));
-if (invoke) invoke('cmd_get_data', { force: false }).then(render).catch(() => {});
+const savedMode = localStorage.getItem('tm-appearance');
+if (savedMode) document.documentElement.setAttribute('data-appearance', savedMode);
+if (listen) {
+  listen('scan-updated', ev => render(ev.payload));
+  listen('appearance-changed', ev => {
+    const mode = ev?.payload === 'light' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-appearance', mode);
+    localStorage.setItem('tm-appearance', mode);
+  });
+}
+if (invoke) {
+  invoke('cmd_get_config').then(c => {
+    if (c?.appearance) document.documentElement.setAttribute('data-appearance', c.appearance);
+  }).catch(() => {});
+  invoke('cmd_get_data', { force: false }).then(render).catch(() => {});
+}
 </script>
 </body>
 </html>

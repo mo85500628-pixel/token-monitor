@@ -18,7 +18,7 @@ use notify::{Config as NotifyConfig, RecommendedWatcher, RecursiveMode, Watcher}
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
@@ -45,6 +45,7 @@ struct EngineCore {
     history_path: PathBuf,
     snapshot_path: PathBuf,
     secrets_path: PathBuf,
+    ui_state_path: PathBuf,
     cfg: Option<MonitorConfig>,
     file_state: HashMap<String, CachedFileEntry>,
     records: Vec<UsageRecord>,
@@ -76,6 +77,7 @@ impl EngineCore {
             history_path: data_dir.join("history.json"),
             snapshot_path,
             secrets_path: data_dir.join("secrets.json"),
+            ui_state_path: data_dir.join("ui-state.json"),
             app_dir,
             config_path,
             cfg: initial_cfg,
@@ -375,16 +377,47 @@ fn show_main_window(app: &AppHandle, tab: Option<&str>) {
     }
 }
 
+fn load_ui_state_file(path: &Path) -> Value {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok())
+        .filter(|v: &Value| v.is_object())
+        .unwrap_or_else(|| json!({ "appearance": "dark", "hudVisible": false }))
+}
+
+fn patch_ui_state(app: &AppHandle, patch: Value) {
+    let Some(engine) = app.try_state::<SharedEngine>() else { return };
+    let Ok(guard) = engine.lock() else { return };
+    let mut cur = load_ui_state_file(&guard.ui_state_path);
+    if let (Some(dst), Some(src)) = (cur.as_object_mut(), patch.as_object()) {
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+    let _ = write_json_atomic(&guard.ui_state_path, &cur);
+}
+
+fn read_ui_state(app: &AppHandle) -> Value {
+    if let Some(engine) = app.try_state::<SharedEngine>() {
+        if let Ok(guard) = engine.lock() {
+            return load_ui_state_file(&guard.ui_state_path);
+        }
+    }
+    json!({ "appearance": "dark", "hudVisible": false })
+}
+
 fn ensure_popover_window(app: &AppHandle) -> Option<WebviewWindow> {
     if let Some(w) = app.get_webview_window("tray-popover") {
         return Some(w);
     }
+    let is_light = read_ui_state(app).get("appearance").and_then(|x| x.as_str()) == Some("light");
+    let bg = if is_light { Color(245, 246, 248, 255) } else { Color(20, 22, 27, 255) };
     WebviewWindowBuilder::new(app, "tray-popover", WebviewUrl::App("popover.html".into()))
         .title("Token Monitor Popover")
         .inner_size(340.0, 448.0)
         .resizable(false)
         .decorations(false)
-        .background_color(Color(20, 22, 27, 255))
+        .background_color(bg)
         .always_on_top(true)
         .skip_taskbar(true)
         .visible(false)
@@ -514,23 +547,53 @@ fn set_hud_visible(app: &AppHandle, visible: Option<bool>) -> bool {
     let cur = hud.is_visible().unwrap_or(false);
     let target = visible.unwrap_or(!cur);
     if target {
-        // Position neatly near bottom-right of primary monitor on first show
         if !cur {
-            if let Ok(Some(mon)) = hud.primary_monitor() {
-                let size = mon.size();
-                let pos = mon.position();
-                let scale = mon.scale_factor();
-                let w = (276.0 * scale) as i32;
-                let h = (48.0 * scale) as i32;
-                let x = pos.x + size.width as i32 - w - (24.0 * scale) as i32;
-                let y = pos.y + size.height as i32 - h - (72.0 * scale) as i32;
-                let _ = hud.set_position(PhysicalPosition::new(x.max(16), y.max(16)));
+            let ui_state = read_ui_state(app);
+            let saved_x = ui_state.pointer("/hudPos/x").and_then(|v| v.as_i64()).map(|v| v as i32);
+            let saved_y = ui_state.pointer("/hudPos/y").and_then(|v| v.as_i64()).map(|v| v as i32);
+            let placed_from_saved = match (saved_x, saved_y) {
+                (Some(sx), Some(sy)) => {
+                    let on_screen = hud
+                        .available_monitors()
+                        .ok()
+                        .map(|list| {
+                            list.iter().any(|m| {
+                                let p = m.position();
+                                let s = m.size();
+                                sx >= p.x - 40
+                                    && sx < p.x + s.width as i32 - 40
+                                    && sy >= p.y - 20
+                                    && sy < p.y + s.height as i32 - 20
+                            })
+                        })
+                        .unwrap_or(false);
+                    if on_screen {
+                        let _ = hud.set_position(PhysicalPosition::new(sx, sy));
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            };
+            if !placed_from_saved {
+                if let Ok(Some(mon)) = hud.primary_monitor() {
+                    let size = mon.size();
+                    let pos = mon.position();
+                    let scale = mon.scale_factor();
+                    let w = (276.0 * scale) as i32;
+                    let h = (48.0 * scale) as i32;
+                    let x = pos.x + size.width as i32 - w - (24.0 * scale) as i32;
+                    let y = pos.y + size.height as i32 - h - (72.0 * scale) as i32;
+                    let _ = hud.set_position(PhysicalPosition::new(x.max(16), y.max(16)));
+                }
             }
         }
         let _ = hud.show();
     } else {
         let _ = hud.hide();
     }
+    patch_ui_state(app, json!({ "hudVisible": target }));
     if let Some(pop) = app.get_webview_window("tray-popover") {
         if pop.is_visible().unwrap_or(false) {
             let _ = pop.set_focus();
@@ -667,12 +730,19 @@ async fn cmd_get_config(app: AppHandle, state: State<'_, SharedEngine>) -> Resul
         .get_webview_window("mini-hud")
         .and_then(|w| w.is_visible().ok())
         .unwrap_or(false);
+    let ui_state = read_ui_state(&app);
+    let appearance = ui_state
+        .get("appearance")
+        .and_then(|x| x.as_str())
+        .unwrap_or("dark")
+        .to_string();
     let key_status = list_configured_key_status(&secrets_path);
     Ok(json!({
         "ok": true,
         "config": raw,
         "autoStart": auto_start,
         "hudVisible": hud_visible,
+        "appearance": appearance,
         "configuredKeys": key_status
     }))
 }
@@ -716,6 +786,12 @@ async fn cmd_save_config(app: AppHandle, state: State<'_, SharedEngine>, patch: 
                     let Some(target) = groups.iter_mut().find(|g| g.get("id").and_then(|x| x.as_str()) == Some(gid)) else {
                         continue;
                     };
+                    if let Some(qtok) = gp.get("quotaMonthlyTokens").and_then(|x| x.as_i64()) {
+                        target["quotaMonthlyTokens"] = json!(qtok.max(0));
+                    }
+                    if let Some(fee) = gp.get("memberFeeCny").and_then(|x| x.as_f64()) {
+                        target["memberFeeCny"] = json!(fee.max(0.0));
+                    }
                     if let Some(m_patches) = gp.get("models").and_then(|x| x.as_array()) {
                         if let Some(models) = target.pointer_mut("/pricing/models").and_then(|x| x.as_array_mut()) {
                             for mp in m_patches {
@@ -1096,6 +1172,42 @@ fn cmd_open_main_window(app: AppHandle, tab: Option<String>) -> Result<Value, St
     Ok(json!({ "ok": true }))
 }
 
+#[tauri::command]
+async fn cmd_set_appearance(app: AppHandle, mode: String) -> Result<Value, String> {
+    let normalized = if mode == "light" { "light" } else { "dark" };
+    patch_ui_state(&app, json!({ "appearance": normalized }));
+    if let Some(pop) = app.get_webview_window("tray-popover") {
+        let bg = if normalized == "light" {
+            Color(245, 246, 248, 255)
+        } else {
+            Color(20, 22, 27, 255)
+        };
+        let _ = pop.set_background_color(Some(bg));
+    }
+    let _ = app.emit("appearance-changed", normalized);
+    Ok(json!({ "ok": true, "appearance": normalized }))
+}
+
+#[tauri::command]
+async fn cmd_pick_folder() -> Result<Value, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let ps = "Add-Type -AssemblyName System.Windows.Forms; \
+                  $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+                  $d.Description = '选择 AI 工具本地日志根目录'; \
+                  $d.ShowNewFolderButton = $false; \
+                  if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Write-Output $d.SelectedPath }";
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", ps])
+            .creation_flags(CREATE_NO_WINDOW);
+        let out = cmd.output().map_err(|e| e.to_string())?;
+        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return Ok(json!({ "ok": !path.is_empty(), "path": path }));
+    }
+    #[cfg(not(target_os = "windows"))]
+    Ok(json!({ "ok": false, "path": "" }))
+}
+
 // ---------------- Native File Watcher ----------------
 
 fn spawn_live_watcher(app: AppHandle, engine: SharedEngine) {
@@ -1283,6 +1395,8 @@ fn main() {
             cmd_export_data,
             cmd_toggle_hud,
             cmd_open_main_window,
+            cmd_set_appearance,
+            cmd_pick_folder,
         ])
         .setup(move |app| {
             let open_item = MenuItem::with_id(app, "open", "打开主面板", true, None::<&str>)?;
@@ -1336,13 +1450,16 @@ fn main() {
             show_main_window(&app.handle(), None);
             spawn_live_watcher(app.handle().clone(), engine.clone());
 
-            // Pre-warm hidden tray-popover after main window settles so first click opens with zero white flash
+            // Pre-warm hidden tray-popover and restore mini-hud if user kept it open
             let app_prewarm = app.handle().clone();
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(1800));
+                std::thread::sleep(Duration::from_millis(1600));
                 let app_ui = app_prewarm.clone();
                 let _ = app_prewarm.run_on_main_thread(move || {
                     let _ = ensure_popover_window(&app_ui);
+                    if read_ui_state(&app_ui).get("hudVisible").and_then(|x| x.as_bool()) == Some(true) {
+                        set_hud_visible(&app_ui, Some(true));
+                    }
                 });
             });
             Ok(())
@@ -1352,6 +1469,14 @@ fn main() {
                 if window.label() == "main" || window.label() == "tray-popover" || window.label() == "mini-hud" {
                     api.prevent_close();
                     let _ = window.hide();
+                }
+            }
+            WindowEvent::Moved(pos) => {
+                if window.label() == "mini-hud" && window.is_visible().unwrap_or(false) {
+                    patch_ui_state(
+                        window.app_handle(),
+                        json!({ "hudPos": { "x": pos.x, "y": pos.y } }),
+                    );
                 }
             }
             WindowEvent::Focused(false) => {

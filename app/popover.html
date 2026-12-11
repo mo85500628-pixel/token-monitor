@@ -1,18 +1,44 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-appearance="dark">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Token Monitor Popover</title>
 <style>
+  :root, html[data-appearance="dark"] {
+    --bg: #14161b;
+    --card: #1c1f26;
+    --card-hover: #22262f;
+    --fg: #f5f5f7;
+    --fg-sub: #a1a1a6;
+    --fg-dim: #8e8e93;
+    --border: rgba(255, 255, 255, .10);
+    --border-soft: rgba(255, 255, 255, .07);
+    --pill-bg: rgba(255, 255, 255, .05);
+    --btn-bg: #1c1f26;
+    --btn-hover: #252932;
+  }
+  html[data-appearance="light"] {
+    --bg: #f5f6f8;
+    --card: #ffffff;
+    --card-hover: #f9fafc;
+    --fg: #1d1d1f;
+    --fg-sub: #515154;
+    --fg-dim: #86868b;
+    --border: rgba(0, 0, 0, .09);
+    --border-soft: rgba(0, 0, 0, .06);
+    --pill-bg: rgba(0, 0, 0, .05);
+    --btn-bg: #ffffff;
+    --btn-hover: #eef1f5;
+  }
   * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
   html, body {
     margin: 0;
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: #14161b;
-    color: #f5f5f7;
+    background: var(--bg);
+    color: var(--fg);
     font: 12.5px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Microsoft YaHei", sans-serif;
     -webkit-font-smoothing: antialiased;
   }
@@ -22,7 +48,7 @@
     display: flex;
     flex-direction: column;
     gap: 11px;
-    border: 1px solid rgba(255, 255, 255, .12);
+    border: 1px solid var(--border);
   }
   .num { font-variant-numeric: tabular-nums; }
   .mono { font-family: "SF Mono", "Cascadia Mono", Consolas, monospace; font-size: 11.5px; }
@@ -36,19 +62,19 @@
     height: 24px;
     padding: 0 10px;
     border-radius: 999px;
-    border: 1px solid rgba(255,255,255,.12);
-    background: rgba(255,255,255,.05);
-    color: #c7c7cc;
+    border: 1px solid var(--border);
+    background: var(--pill-bg);
+    color: var(--fg-sub);
     font: 500 11.5px inherit;
     cursor: pointer;
     transition: background .14s, color .14s, border-color .14s;
   }
-  .pill-btn:hover { background: rgba(255,255,255,.1); color: #fff; }
-  .pill-btn.on { background: rgba(10,132,255,.22); border-color: rgba(10,132,255,.45); color: #64d2ff; }
+  .pill-btn:hover { background: var(--card-hover); color: var(--fg); }
+  .pill-btn.on { background: rgba(10,132,255,.18); border-color: rgba(10,132,255,.45); color: #0a84ff; }
 
   .hero {
-    background: #1c1f26;
-    border: 1px solid rgba(255,255,255,.08);
+    background: var(--card);
+    border: 1px solid var(--border-soft);
     border-radius: 14px;
     padding: 12px 14px;
     display: flex;
@@ -57,11 +83,11 @@
     cursor: pointer;
     transition: border-color .14s, background .14s;
   }
-  .hero:hover { border-color: rgba(255,255,255,.2); background: #22262f; }
-  .hero-main .lbl { font-size: 11px; color: #8e8e93; }
+  .hero:hover { border-color: var(--border); background: var(--card-hover); }
+  .hero-main .lbl { font-size: 11px; color: var(--fg-dim); }
   .hero-main .val { font-size: 24px; font-weight: 600; letter-spacing: -.03em; margin-top: 2px; }
-  .hero-side { text-align: right; font-size: 11.5px; color: #a1a1a6; }
-  .hero-side b { color: #f5f5f7; }
+  .hero-side { text-align: right; font-size: 11.5px; color: var(--fg-sub); }
+  .hero-side b { color: var(--fg); }
 
   .turn-box {
     background: rgba(10, 132, 255, .09);
@@ -71,12 +97,12 @@
     cursor: pointer;
     transition: border-color .14s, filter .14s;
   }
-  .turn-box:hover { filter: brightness(1.12); border-color: rgba(10, 132, 255, .45); }
+  .turn-box:hover { filter: brightness(1.06); border-color: rgba(10, 132, 255, .45); }
   .turn-box.warn {
     background: rgba(255, 159, 10, .11);
     border-color: rgba(255, 159, 10, .32);
   }
-  .turn-hd { display: flex; justify-content: space-between; font-size: 11px; color: #8e8e93; margin-bottom: 3px; }
+  .turn-hd { display: flex; justify-content: space-between; font-size: 11px; color: var(--fg-dim); margin-bottom: 3px; }
   .turn-main { display: flex; justify-content: space-between; align-items: center; font-weight: 600; font-size: 12.5px; }
 
   .prov-list {
@@ -87,11 +113,11 @@
     gap: 7px;
   }
   .prov-list::-webkit-scrollbar { width: 4px; }
-  .prov-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,.15); border-radius: 99px; }
+  .prov-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 99px; }
 
   .prov-row {
-    background: #1c1f26;
-    border: 1px solid rgba(255,255,255,.06);
+    background: var(--card);
+    border: 1px solid var(--border-soft);
     border-radius: 11px;
     padding: 8px 11px;
     display: flex;
@@ -99,8 +125,8 @@
     gap: 5px;
   }
   .prov-top { display: flex; justify-content: space-between; font-size: 12px; font-weight: 500; }
-  .prov-sub { display: flex; justify-content: space-between; font-size: 11px; color: #8e8e93; }
-  .track { height: 4px; border-radius: 99px; background: rgba(255,255,255,.07); overflow: hidden; }
+  .prov-sub { display: flex; justify-content: space-between; font-size: 11px; color: var(--fg-dim); }
+  .track { height: 4px; border-radius: 99px; background: var(--pill-bg); overflow: hidden; }
   .track i { display: block; height: 100%; background: linear-gradient(90deg, #0a84ff, #64d2ff); border-radius: inherit; }
 
   .footer {
@@ -112,13 +138,13 @@
   .btn {
     height: 32px;
     border-radius: 9px;
-    border: 1px solid rgba(255,255,255,.1);
-    background: #1c1f26;
-    color: #f5f5f7;
+    border: 1px solid var(--border);
+    background: var(--btn-bg);
+    color: var(--fg);
     font: 500 12px inherit;
     cursor: pointer;
   }
-  .btn:hover { background: #252932; }
+  .btn:hover { background: var(--btn-hover); }
   .btn.primary { background: #0a84ff; border-color: transparent; color: #fff; font-weight: 600; }
   .btn.primary:hover { filter: brightness(1.08); }
 </style>
@@ -214,9 +240,12 @@ function render(d) {
 }
 
 async function init() {
+  const savedMode = localStorage.getItem('tm-appearance');
+  if (savedMode) document.documentElement.setAttribute('data-appearance', savedMode);
   if (!invoke) return;
   try {
     const cfg = await invoke('cmd_get_config');
+    if (cfg?.appearance) document.documentElement.setAttribute('data-appearance', cfg.appearance);
     document.getElementById('btnHud').classList.toggle('on', Boolean(cfg?.hudVisible));
     const d = await invoke('cmd_get_data', { force: false });
     render(d);
@@ -226,6 +255,11 @@ async function init() {
 if (listen) {
   listen('scan-updated', ev => render(ev.payload));
   listen('hud-visibility', ev => document.getElementById('btnHud').classList.toggle('on', Boolean(ev.payload)));
+  listen('appearance-changed', ev => {
+    const mode = ev?.payload === 'light' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-appearance', mode);
+    localStorage.setItem('tm-appearance', mode);
+  });
 }
 
 document.getElementById('btnHud').addEventListener('click', async () => {

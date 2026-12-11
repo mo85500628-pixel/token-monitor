@@ -631,6 +631,78 @@ pub fn aggregate_snapshot(
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 
+    let mut efficiency_diagnostics: Vec<Value> = Vec::new();
+    for (tname, rec) in &by_tool {
+        let tot = rec.input + rec.output + rec.cache_read + rec.cache_write;
+        if tot <= 0 {
+            continue;
+        }
+        let tracked_in = rec.tracked_input + rec.tracked_read + rec.tracked_write;
+        let cache_tracked = tracked_in > 0;
+        let hit = if cache_tracked {
+            round1(100.0 * rec.tracked_read as f64 / tracked_in as f64)
+        } else {
+            0.0
+        };
+        let (status, advice) = if !cache_tracked {
+            ("info", "该工具或模型未上报缓存读取字段")
+        } else if hit < 40.0 {
+            ("warn", "缓存命中率偏低，建议减少频繁新建会话或保持固定前缀提示词")
+        } else {
+            ("pass", "缓存复用效率良好")
+        };
+        efficiency_diagnostics.push(json!({
+            "kind": "tool",
+            "name": tname,
+            "totalTokens": tot,
+            "cacheHitRate": hit,
+            "cacheTracked": cache_tracked,
+            "requests": rec.requests,
+            "status": status,
+            "advice": advice
+        }));
+    }
+    for (pname, rec) in &by_project {
+        let tot = rec.input + rec.output + rec.cache_read + rec.cache_write;
+        if tot < 50_000 || pname.is_empty() {
+            continue;
+        }
+        let tracked_in = rec.tracked_input + rec.tracked_read + rec.tracked_write;
+        let cache_tracked = tracked_in > 0;
+        let hit = if cache_tracked {
+            round1(100.0 * rec.tracked_read as f64 / tracked_in as f64)
+        } else {
+            0.0
+        };
+        let (status, advice) = if !cache_tracked {
+            ("info", "未追踪缓存命中")
+        } else if hit < 45.0 {
+            ("warn", "该项目缓存命中偏低，长对话建议适时 /compact 避免重复全量计费")
+        } else {
+            ("pass", "项目上下文复用健康")
+        };
+        efficiency_diagnostics.push(json!({
+            "kind": "project",
+            "name": pname,
+            "totalTokens": tot,
+            "cacheHitRate": hit,
+            "cacheTracked": cache_tracked,
+            "requests": rec.requests,
+            "status": status,
+            "advice": advice
+        }));
+    }
+    efficiency_diagnostics.sort_by(|a, b| {
+        let sa = a.get("status").and_then(|x| x.as_str()) == Some("warn");
+        let sb = b.get("status").and_then(|x| x.as_str()) == Some("warn");
+        sb.cmp(&sa).then_with(|| {
+            b.get("totalTokens")
+                .and_then(|x| x.as_i64())
+                .cmp(&a.get("totalTokens").and_then(|x| x.as_i64()))
+        })
+    });
+    efficiency_diagnostics.truncate(10);
+
     json!({
         "generatedAt": now.format("%Y-%m-%d %H:%M:%S").to_string(),
         "today": today,
@@ -681,7 +753,8 @@ pub fn aggregate_snapshot(
         "finops": {
             "lastTurn": last_turn_json,
             "contextAlerts": context_alerts,
-            "candidateModels": candidate_models
+            "candidateModels": candidate_models,
+            "efficiencyDiagnostics": efficiency_diagnostics
         }
     })
 }

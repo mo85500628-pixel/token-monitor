@@ -41,8 +41,7 @@ token-monitor/
 ├── README.md                  # 项目说明
 ├── package.json               # 自动化测试与构建脚本
 ├── app/                       # 嵌入式前端视图（monitor-ui.html / popover.html / hud.html）
-├── data/                      # 运行时数据（SQLite 账本、DPAPI 密文、快照、历史、备注）
-├── scripts/                   # 辅助脚本与图标生成工具
+├── data/                      # 运行时数据（SQLite 账本、DPAPI 密文、UI 状态、快照、历史、备注）
 ├── src-tauri/                 # Rust 核心引擎（config/pricing/sources/ledger/aggregator/balance/main）
 ├── src/                       # 兼容回归测试基准套件（运行时不再依赖）
 ├── docs/                      # 架构文档
