@@ -826,6 +826,60 @@
   .form-grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
   .btn.danger { color: var(--red); border-color: rgba(255, 69, 58, .25); }
   .btn.danger:hover { background: rgba(255, 69, 58, .12); border-color: rgba(255, 69, 58, .45); }
+  .btn.active-pill { background: var(--accent-soft); color: var(--accent); border-color: rgba(10, 132, 255, .32); }
+
+  .bal-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    border-radius: 10px;
+    background: rgba(48, 209, 88, .10);
+    border: 1px solid rgba(48, 209, 88, .22);
+    font-size: 11.5px;
+    color: var(--green);
+  }
+  .bal-strip.err {
+    background: rgba(255, 159, 10, .10);
+    border-color: rgba(255, 159, 10, .25);
+    color: var(--orange);
+  }
+  .bal-strip b { font-weight: 600; }
+
+  .finops-alert {
+    background: var(--surface);
+    border: 1px solid rgba(255, 159, 10, .34);
+    border-left: 3.5px solid var(--orange);
+    border-radius: 14px;
+    padding: 14px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    cursor: pointer;
+    transition: transform .12s, border-color .14s;
+  }
+  .finops-alert:hover { transform: translateY(-1px); border-color: var(--orange); }
+  .finops-alert.critical { border-color: rgba(255, 69, 58, .36); border-left-color: var(--red); }
+  .finops-healthy {
+    background: rgba(48, 209, 88, .08);
+    border: 1px solid rgba(48, 209, 88, .22);
+    border-radius: 14px;
+    padding: 16px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    color: var(--green);
+    font-size: 13px;
+  }
+  .sim-bar {
+    display: grid;
+    grid-template-columns: 140px 170px minmax(140px, 1fr) minmax(210px, 1.4fr) auto;
+    gap: 10px;
+    align-items: end;
+  }
+  @media (max-width: 1020px) { .sim-bar { grid-template-columns: 1fr 1fr; } }
 
   .empty {
     padding: 36px 16px;
@@ -884,6 +938,11 @@
       </button>
 
       <div class="nav-group">分析</div>
+      <button class="nav-item" data-view="finops">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+        <span>省钱教练</span>
+        <span class="nav-pill" id="navFinopsCount">0</span>
+      </button>
       <button class="nav-item" data-view="sessions">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
         <span>会话与归因</span>
@@ -919,6 +978,7 @@
         <span class="status-chip" id="anomalyChip" style="display:none"></span>
       </div>
       <div class="toolbar-actions">
+        <button class="btn ghost" id="btnToggleHud" title="显示 / 隐藏桌面实时悬浮胶囊" style="display:none">悬浮胶囊</button>
         <button class="btn ghost" id="btnReload" title="刷新显示">刷新</button>
         <button class="btn primary" id="btnScan" title="强制重新扫描本地日志">立即扫描</button>
       </div>
@@ -956,7 +1016,10 @@
 
         <div class="section-head">
           <h2>本月供应商额度与费用</h2>
-          <span id="quotaMonthHint">-</span>
+          <div style="display:flex;align-items:center;gap:10px">
+            <span id="quotaMonthHint">-</span>
+            <button class="btn ghost" id="btnRefreshBalances" style="height:26px;padding:0 10px;font-size:12px" title="联网查询已配置密钥的供应商真实账户余额">刷新真实余额</button>
+          </div>
         </div>
         <div class="provider-grid" id="providerGrid"></div>
       </section>
@@ -1062,6 +1125,59 @@
         </div>
       </section>
 
+      <!-- 4.5 FinOps Cost-Saving Coach -->
+      <section class="view" id="view-finops">
+        <div class="section-head" style="margin-top:0">
+          <h2>实时上下文膨胀止损监控</h2>
+          <span>活跃会话超过阈值且缓存命中偏低时提醒及时 /compact 止损</span>
+        </div>
+        <div class="two-col" style="margin-bottom:18px">
+          <div class="card" id="finopsLastTurn">
+            <div class="card-title"><span>最近一轮请求透视</span><span class="tag info">实时监控</span></div>
+            <div class="empty" style="padding:18px 0">等待请求数据…</div>
+          </div>
+          <div id="finopsAlerts" style="display:flex;flex-direction:column;gap:10px;justify-content:center"></div>
+        </div>
+
+        <div class="section-head">
+          <h2>历史账本「换模型省钱沙盘」</h2>
+          <span>基于本地 SQLite 真实请求回放，测算将中轻度上下文平替至高性价比模型的立省空间</span>
+        </div>
+        <div class="card" style="margin-bottom:16px">
+          <div class="sim-bar">
+            <div class="form-field">
+              <label>回放时间范围</label>
+              <select id="simWindow">
+                <option value="7">近 7 天</option>
+                <option value="30" selected>近 30 天</option>
+                <option value="180">近 180 天</option>
+                <option value="0">全部历史账本</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label>单轮上下文上限</label>
+              <select id="simMaxCtx">
+                <option value="16000">≤ 16K（轻量问答）</option>
+                <option value="32000" selected>≤ 32K（常规编码）</option>
+                <option value="64000">≤ 64K（中等任务）</option>
+                <option value="128000">≤ 128K（长上下文）</option>
+                <option value="0">不限上下文长度</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label>来源模型过滤（可选）</label>
+              <input id="simSourceFilter" type="text" placeholder="留空表示全部模型…">
+            </div>
+            <div class="form-field">
+              <label>平替目标模型</label>
+              <select id="simTargetModel"></select>
+            </div>
+            <button class="btn primary" id="btnRunSim" style="height:36px;padding:0 18px">运行沙盘测算</button>
+          </div>
+        </div>
+        <div id="simResultArea"></div>
+      </section>
+
       <!-- 5. 9router, Quality & Export -->
       <section class="view" id="view-tools">
         <div class="two-col">
@@ -1078,12 +1194,12 @@
 
         <div class="section-head"><h2>数据导出</h2><span>所有导出均在本地生成</span></div>
         <div class="export-grid">
-          <a class="export-link" href="/api/export.csv" download><b>日报 CSV</b><span>按日期汇总的 Token 与请求数</span></a>
-          <a class="export-link" href="/api/export.csv?dimension=model" download><b>模型 CSV</b><span>按模型拆分的明细统计</span></a>
-          <a class="export-link" href="/api/export.csv?dimension=tool" download><b>工具 CSV</b><span>按 AI 编程工具来源汇总</span></a>
-          <a class="export-link" href="/api/export.csv?dimension=project&redact=1" download><b>脱敏项目 CSV</b><span>项目名称已 SHA-256 匿名化</span></a>
-          <a class="export-link" href="/api/export.json" download><b>完整快照 JSON</b><span>包含全部指标与热力图数据</span></a>
-          <a class="export-link" href="/api/export.json?redact=1" download><b>脱敏快照 JSON</b><span>移除项目、会话、标题与备注</span></a>
+          <a class="export-link" data-format="csv" data-dimension="day" data-redact="0" href="/api/export.csv" download><b>日报 CSV</b><span>按日期汇总的 Token 与请求数</span></a>
+          <a class="export-link" data-format="csv" data-dimension="model" data-redact="0" href="/api/export.csv?dimension=model" download><b>模型 CSV</b><span>按模型拆分的明细统计</span></a>
+          <a class="export-link" data-format="csv" data-dimension="tool" data-redact="0" href="/api/export.csv?dimension=tool" download><b>工具 CSV</b><span>按 AI 编程工具来源汇总</span></a>
+          <a class="export-link" data-format="csv" data-dimension="project" data-redact="1" href="/api/export.csv?dimension=project&redact=1" download><b>脱敏项目 CSV</b><span>项目名称已 SHA-256 匿名化</span></a>
+          <a class="export-link" data-format="json" data-dimension="" data-redact="0" href="/api/export.json" download><b>完整快照 JSON</b><span>包含全部指标与热力图数据</span></a>
+          <a class="export-link" data-format="json" data-dimension="" data-redact="1" href="/api/export.json?redact=1" download><b>脱敏快照 JSON</b><span>移除项目、会话、标题与备注</span></a>
         </div>
       </section>
 
@@ -1120,6 +1236,10 @@
             <div class="setting-label"><b>异常突增预警倍数</b><span>今日消耗达到历史中位数该倍数时提示预警</span></div>
             <input type="number" step="0.1" min="1.2" max="20" class="setting-input" id="setWarnRatio" value="2.5">
           </div>
+          <div class="setting-row">
+            <div class="setting-label"><b>上下文止损预警阈值 (Tokens)</b><span>活跃会话单轮上下文超过该值且缓存命中偏低时发出 /compact 提醒</span></div>
+            <input type="number" step="10000" min="50000" max="1000000" class="setting-input" id="setContextWarnTokens" value="120000">
+          </div>
         </div>
 
         <div class="section-head">
@@ -1154,19 +1274,73 @@
 <div class="tip" id="tip"></div>
 
 <script>
-const UI_VERSION = '__UI_VERSION_VALUE__';
+const UI_VERSION = '3.0.0';
 const VIEW_TITLES = {
   overview: '概览',
   activity: '活跃热力图',
   breakdown: '模型与项目',
+  finops: '省钱教练',
   sessions: '会话与归因',
   tools: '9router 与导出',
   settings: '偏好设置',
 };
 
-let state = { data: null, activeView: 'overview' };
+const tauriInvoke = window.__TAURI__?.core?.invoke || null;
+const tauriListen = window.__TAURI__?.event?.listen || null;
+const hasTauri = typeof tauriInvoke === 'function';
 
-// Tauri frameless controls
+async function fetchJson(url, method = 'GET', body = undefined) {
+  const opts = { method, cache: 'no-store' };
+  if (body !== undefined) {
+    opts.headers = { 'Content-Type': 'application/json' };
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(url, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok && data.ok === undefined) return { ok: false, error: 'HTTP ' + res.status };
+  return data;
+}
+
+async function safeInvoke(cmd, args = {}) {
+  try {
+    return await tauriInvoke(cmd, args);
+  } catch (err) {
+    return { ok: false, error: typeof err === 'string' ? err : (err?.message || String(err)) };
+  }
+}
+
+const api = {
+  getData: force => hasTauri ? tauriInvoke('cmd_get_data', { force: Boolean(force) }) : fetch('/api/data' + (force ? '?refresh=1' : ''), { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }),
+  getDay: date => hasTauri ? safeInvoke('cmd_get_day', { date }) : fetchJson(`/api/day?date=${encodeURIComponent(date)}`),
+  saveNote: (date, note) => hasTauri ? safeInvoke('cmd_save_note', { date, note }) : fetchJson('/api/notes', 'POST', { date, note }),
+  analyzeSession: id => hasTauri ? safeInvoke('cmd_session_analysis', { id }) : fetchJson(`/api/session-analysis?id=${encodeURIComponent(id)}`),
+  simulateWhatIf: (windowDays, sourceModelFilter, maxContextTokens, targetModel) =>
+    hasTauri
+      ? safeInvoke('cmd_simulate_what_if', { windowDays, sourceModelFilter, maxContextTokens, targetModel })
+      : Promise.resolve({ ok: false, error: '请在桌面端运行 SQLite 省钱沙盘' }),
+  getConfig: () => hasTauri ? safeInvoke('cmd_get_config') : fetchJson('/api/config'),
+  saveConfig: patch => hasTauri ? safeInvoke('cmd_save_config', { patch }) : fetchJson('/api/config', 'POST', patch),
+  setAutoStart: enabled => hasTauri ? safeInvoke('cmd_set_autostart', { enabled: Boolean(enabled) }) : fetchJson('/api/autostart', 'POST', { enabled: Boolean(enabled) }),
+  addProvider: payload => hasTauri ? safeInvoke('cmd_add_provider', { payload }) : fetchJson('/api/providers', 'POST', payload),
+  deleteProvider: id => hasTauri ? safeInvoke('cmd_delete_provider', { id }) : fetchJson(`/api/providers?id=${encodeURIComponent(id)}`, 'DELETE'),
+  addModel: payload => hasTauri ? safeInvoke('cmd_add_model', { payload }) : fetchJson('/api/providers/models', 'POST', payload),
+  saveSource: payload => hasTauri ? safeInvoke('cmd_save_source', { payload }) : fetchJson('/api/sources', 'POST', payload),
+  deleteSource: id => hasTauri ? safeInvoke('cmd_delete_source', { id }) : fetchJson(`/api/sources?id=${encodeURIComponent(id)}`, 'DELETE'),
+  setBalanceKey: (groupId, balanceProvider, baseUrl, apiKey) =>
+    hasTauri
+      ? safeInvoke('cmd_set_balance_key', { groupId, balanceProvider, baseUrl, apiKey })
+      : Promise.resolve({ ok: false, error: '需在原生桌面端使用 Windows DPAPI 加密存储密钥' }),
+  refreshBalances: (groupId = null) =>
+    hasTauri
+      ? safeInvoke('cmd_refresh_balances', { groupId })
+      : Promise.resolve({ ok: false, error: '需在原生桌面端联网查询余额' }),
+  exportData: (format, dimension, redact) => safeInvoke('cmd_export_data', { format, dimension: dimension || null, redact: Boolean(redact) }),
+  toggleHud: (visible = null) => safeInvoke('cmd_toggle_hud', { visible }),
+};
+
+let state = { data: null, activeView: 'overview', simInitialized: false };
+
+// Tauri frameless controls & live event bus
 (function initTauriWindow() {
   const t = window.__TAURI__;
   if (!t || !t.window || typeof t.window.getCurrentWindow !== 'function') return;
@@ -1184,6 +1358,28 @@ let state = { data: null, activeView: 'overview' };
   document.getElementById('winMin')?.addEventListener('click', () => { try { win.minimize(); } catch (_) {} });
   document.getElementById('winMax')?.addEventListener('click', () => { try { win.toggleMaximize(); } catch (_) {} });
   document.getElementById('winClose')?.addEventListener('click', () => { try { win.hide(); } catch (_) { win.close(); } });
+
+  const hudBtn = document.getElementById('btnToggleHud');
+  if (hudBtn && hasTauri) {
+    hudBtn.style.display = 'inline-flex';
+    api.getConfig().then(c => {
+      if (c?.ok) hudBtn.classList.toggle('active-pill', Boolean(c.hudVisible));
+    });
+    hudBtn.addEventListener('click', async () => {
+      const r = await api.toggleHud(null);
+      if (r?.ok) hudBtn.classList.toggle('active-pill', Boolean(r.visible));
+    });
+  }
+
+  if (typeof tauriListen === 'function') {
+    tauriListen('scan-updated', ev => { if (ev?.payload) render(ev.payload); });
+    tauriListen('hud-visibility', ev => {
+      document.getElementById('btnToggleHud')?.classList.toggle('active-pill', Boolean(ev?.payload));
+    });
+    tauriListen('navigate-tab', ev => {
+      if (ev?.payload && VIEW_TITLES[ev.payload]) switchView(ev.payload);
+    });
+  }
 })();
 
 // Appearance toggle
@@ -1202,15 +1398,22 @@ let state = { data: null, activeView: 'overview' };
 })();
 
 // Navigation
-document.getElementById('navMenu').addEventListener('click', e => {
-  const btn = e.target.closest('.nav-item[data-view]');
-  if (!btn) return;
-  const view = btn.dataset.view;
+function switchView(view) {
+  if (!VIEW_TITLES[view]) return;
   state.activeView = view;
-  document.querySelectorAll('.nav-item').forEach(x => x.classList.toggle('active', x === btn));
+  document.querySelectorAll('.nav-item[data-view]').forEach(x => x.classList.toggle('active', x.dataset.view === view));
   document.querySelectorAll('.view').forEach(x => x.classList.toggle('active', x.id === 'view-' + view));
   document.getElementById('pageTitle').textContent = VIEW_TITLES[view] || view;
   if (view === 'settings') loadSettings();
+  if (view === 'finops' && !state.simInitialized && state.data) {
+    state.simInitialized = true;
+    runSimulator();
+  }
+}
+
+document.getElementById('navMenu').addEventListener('click', e => {
+  const btn = e.target.closest('.nav-item[data-view]');
+  if (btn) switchView(btn.dataset.view);
 });
 
 // Formatters
@@ -1256,8 +1459,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeInspect
 async function inspectDay(date) {
   openInspector(`${date} 每日明细`, '<div class="empty">加载中…</div>');
   try {
-    const res = await fetch(`/api/day?date=${encodeURIComponent(date)}`, { cache: 'no-store' });
-    const d = await res.json();
+    const d = await api.getDay(date);
     if (!d.ok) throw new Error(d.error || '加载失败');
     const modelsHtml = (d.models || []).length
       ? d.models.map(m => `<tr><td class="mono">${esc(m.model)}</td><td>${fmtTokens(m.tokens)}</td><td>${fmtCny(m.costCny)}</td><td>${m.requests}</td></tr>`).join('')
@@ -1283,14 +1485,10 @@ async function inspectDay(date) {
     openInspector(`${date} 每日明细`, html);
     document.getElementById('saveDayNote')?.addEventListener('click', async () => {
       const val = document.getElementById('dayNoteInput').value.trim();
-      const r = await fetch('/api/notes', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ date, note: val }),
-      });
+      const r = await api.saveNote(date, val);
       if (r.ok) {
         document.getElementById('saveDayNote').textContent = '已保存';
-        loadData(false);
+        if (!hasTauri) loadData(false);
       }
     });
   } catch (err) {
@@ -1301,8 +1499,7 @@ async function inspectDay(date) {
 async function inspectSession(sessionId) {
   openInspector(`会话归因 · ${sessionId.slice(0, 16)}`, '<div class="empty">正在查询 SQLite 事件账本…</div>');
   try {
-    const res = await fetch(`/api/session-analysis?id=${encodeURIComponent(sessionId)}`, { cache: 'no-store' });
-    const d = await res.json();
+    const d = await api.analyzeSession(sessionId);
     if (!d.ok) throw new Error(d.error || '暂无账本数据');
     const causesHtml = (d.causes || []).length
       ? d.causes.slice(0, 8).map(c => `<div class="card" style="padding:10px 12px;display:flex;justify-content:space-between;align-items:center"><span>${esc(c.detail)}</span><span class="tag ${c.type === 'burst' ? 'warn' : 'critical'}">${fmtTokens(c.tokens)}</span></div>`).join('')
@@ -1323,21 +1520,89 @@ async function inspectSession(sessionId) {
   }
 }
 
+// FinOps What-If Simulator
+async function runSimulator() {
+  const area = document.getElementById('simResultArea');
+  const btn = document.getElementById('btnRunSim');
+  const targetModel = document.getElementById('simTargetModel')?.value || '';
+  if (!targetModel) {
+    area.innerHTML = '<div class="empty">暂无候选定价模型，请先在偏好设置中检查模型单价</div>';
+    return;
+  }
+  const windowDays = Number(document.getElementById('simWindow')?.value ?? 30);
+  const maxContextTokens = Number(document.getElementById('simMaxCtx')?.value ?? 32000);
+  const sourceModelFilter = (document.getElementById('simSourceFilter')?.value || '').trim();
+
+  if (btn) { btn.disabled = true; btn.textContent = '回放测算中…'; }
+  try {
+    const res = await api.simulateWhatIf(windowDays, sourceModelFilter, maxContextTokens, targetModel);
+    if (!res.ok) {
+      area.innerHTML = `<div class="card"><div class="empty">${esc(res.error || '测算失败')}</div></div>`;
+      return;
+    }
+    const rowsHtml = (res.breakdown || []).length
+      ? res.breakdown.map(b => `
+          <tr>
+            <td class="mono">${esc(b.model)}</td>
+            <td>${b.requests} 次</td>
+            <td>${fmtCny(b.originalCny)}</td>
+            <td>${fmtCny(b.simulatedCny)}</td>
+            <td style="color:var(--green);font-weight:600">立省 ${fmtCny(b.savedCny)}</td>
+          </tr>`).join('')
+      : '<tr><td colspan="5" class="empty">所选范围内没有比目标模型更贵的匹配请求，当前模型选型已非常经济</td></tr>';
+
+    area.innerHTML = `
+      <div class="kpi-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:16px">
+        <div class="card">
+          <div class="card-title"><span>范围内原实际总费用</span><span>共 ${res.totalRequests} 次请求</span></div>
+          <div class="kpi-val num">${fmtCny(res.originalCostCny)}</div>
+          <div class="kpi-sub"><span>可平替请求 <b>${res.matchedRequests} 次</b></span></div>
+        </div>
+        <div class="card">
+          <div class="card-title"><span>平替后模拟总费用</span><span class="mono">${esc(res.targetModel)}</span></div>
+          <div class="kpi-val num">${fmtCny(res.simulatedCostCny)}</div>
+          <div class="kpi-sub"><span>归属供应商 <b>${esc(res.targetGroup)}</b></span></div>
+        </div>
+        <div class="card">
+          <div class="card-title"><span>预计可省空间</span><span class="tag pass">降本 ${res.savedPercent}%</span></div>
+          <div class="kpi-val num" style="color:var(--green)">${fmtCny(res.savedCny)}</div>
+          <div class="kpi-sub"><span>保持重度推理不变，仅分流轻中度上下文</span></div>
+        </div>
+      </div>
+      <div class="table-card">
+        <table>
+          <thead><tr><th>原使用模型</th><th>命中可平替请求</th><th>原消耗费用</th><th>平替后模拟费用</th><th>预计立省</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>`;
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '运行沙盘测算'; }
+  }
+}
+
+document.getElementById('btnRunSim')?.addEventListener('click', runSimulator);
+
 // Renderers
 function render(d) {
   state.data = d;
   const dot = document.getElementById('healthDot');
-  dot.className = 'brand-badge' + (d.scanError ? ' err' : (d.anomaly?.isAnomaly ? ' warn' : ''));
+  const ctxAlerts = d.finops?.contextAlerts || [];
+  dot.className = 'brand-badge' + (d.scanError ? ' err' : ((d.anomaly?.isAnomaly || ctxAlerts.length > 0) ? ' warn' : ''));
   document.getElementById('syncText').textContent = `${d.diagnostics?.records ?? 0} 条 · ${d.scanDurationMs ?? 0}ms`;
-  document.getElementById('memText').textContent = d.resourceStats?.serviceMemoryMB ? `${d.resourceStats.serviceMemoryMB} MB` : '';
+  document.getElementById('memText').textContent = d.diagnostics?.engine === 'rust-native-v3' ? 'Rust 原生' : (d.resourceStats?.serviceMemoryMB ? `${d.resourceStats.serviceMemoryMB} MB` : '');
   document.getElementById('navModelCount').textContent = Object.keys(d.byModel || {}).length;
   document.getElementById('navAnomalyCount').textContent = (d.anomalySessions || []).length;
+  document.getElementById('navFinopsCount').textContent = ctxAlerts.length;
 
   const chip = document.getElementById('anomalyChip');
   if (d.anomaly?.isAnomaly) {
     chip.style.display = 'inline-flex';
     chip.className = 'status-chip ' + (d.anomaly.severity === 'critical' ? 'critical' : 'warn');
     chip.textContent = (d.anomaly.reasons || ['今日用量异常'])[0];
+  } else if (ctxAlerts.length > 0) {
+    chip.style.display = 'inline-flex';
+    chip.className = 'status-chip warn';
+    chip.textContent = `上下文膨胀预警 (${ctxAlerts.length}) · 建议 /compact`;
   } else {
     chip.style.display = 'none';
   }
@@ -1395,7 +1660,7 @@ function render(d) {
     document.getElementById('trendAxis').innerHTML = `<span>${days[0].day}</span><span>${days[Math.floor(days.length / 2)].day}</span><span>${days[days.length - 1].day}</span>`;
   }
 
-  // Monthly Providers with Apple color accents
+  // Monthly Providers with Apple color accents + Dual-Track Real Balances
   const PROVIDER_COLORS = {
     kimi: '#5e5ce6',
     antigravity: '#32ade6',
@@ -1413,12 +1678,22 @@ function render(d) {
     const barCls = p.overWarn ? 'warn' : '';
     const subLeft = hasQuota ? `已用 ${p.usedPercent ?? 0}% (${fmtTokens(p.used)} / ${fmtTokens(p.quota)})` : `本月 ${fmtTokens(p.used)} Tokens`;
     const subRight = p.payback ? `回本 ${p.payback}x` : `${p.requests} 次请求`;
+
+    let balHtml = '';
+    if (p.balance?.available) {
+      const rawExtra = p.balance.currency === 'USD' ? ` ($${Number(p.balance.balance || 0).toFixed(2)})` : '';
+      balHtml = `<div class="bal-strip num"><span>真实账户余额</span><b>${fmtCny(p.balance.balanceCny)}${rawExtra}</b></div>`;
+    } else if (p.balance?.configured && p.balance?.error) {
+      balHtml = `<div class="bal-strip err" title="${esc(p.balance.error)}"><span>余额同步异常</span><span>${esc(p.balance.error.slice(0, 22))}</span></div>`;
+    }
+
     return `
       <div class="provider-card">
         <div class="provider-top">
           <div><div class="provider-name"><i class="p-dot" style="background:${dotColor}"></i>${esc(p.label)}</div><div class="provider-plan">${esc(p.plan || p.kind)}</div></div>
-          <div class="provider-cost num">${fmtCny(p.costCny)}<small>${p.currency === 'USD' ? '$' + Number(p.cost || 0).toFixed(2) : 'CNY'}</small></div>
+          <div class="provider-cost num">${fmtCny(p.costCny)}<small>${p.currency === 'USD' ? '$' + Number(p.cost || 0).toFixed(2) : '本地估算 CNY'}</small></div>
         </div>
+        ${balHtml}
         <div class="track"><i class="${barCls}" style="width:${pct}%"></i></div>
         <div class="provider-meta num"><span>${subLeft}</span><span>${subRight}</span></div>
       </div>`;
@@ -1503,7 +1778,62 @@ function render(d) {
       <td>${t.requests}</td>
     </tr>`).join('') || '<tr><td colspan="4" class="empty">暂无工具数据</td></tr>';
 
-  // 4. Anomalies & Sessions
+  // 4. FinOps Cost-Saving Coach
+  const lt = d.finops?.lastTurn;
+  const ltBox = document.getElementById('finopsLastTurn');
+  if (ltBox) {
+    if (lt) {
+      ltBox.innerHTML = `
+        <div class="card-title"><span>最近一轮请求透视 · ${esc(lt.tool)}</span><span class="tag info">缓存 ${lt.cacheHitRate}%</span></div>
+        <div class="kpi-val num" style="font-size:26px;margin-top:8px">+${fmtTokens(lt.tokens)} <span style="font-size:16px;color:var(--fg-secondary);font-weight:500">(${fmtCny(lt.costCny)})</span></div>
+        <div class="kpi-sub">
+          <span class="mono">${esc(lt.model)}</span>
+          <span>上下文 <b>${fmtTokens(lt.contextTokens)}</b> · 输出 <b>${fmtTokens(lt.output)}</b></span>
+        </div>`;
+    } else {
+      ltBox.innerHTML = `<div class="card-title"><span>最近一轮请求透视</span></div><div class="empty" style="padding:18px 0">暂无请求记录</div>`;
+    }
+  }
+  const alertsEl = document.getElementById('finopsAlerts');
+  if (alertsEl) {
+    if (ctxAlerts.length > 0) {
+      alertsEl.innerHTML = ctxAlerts.map(a => `
+        <div class="finops-alert ${a.severity === 'critical' ? 'critical' : ''}" data-session="${esc(a.session)}">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <b>⚠️ ${esc(a.title.slice(0, 32))}</b>
+            <span class="tag ${a.severity === 'critical' ? 'critical' : 'warn'}">${fmtTokens(a.contextTokens)} · ${fmtCny(a.turnCostCny)}/轮</span>
+          </div>
+          <div style="font-size:12px;color:var(--fg-secondary)">${esc(a.advice)}</div>
+        </div>`).join('');
+      alertsEl.querySelectorAll('[data-session]').forEach(el => {
+        el.addEventListener('click', () => inspectSession(el.dataset.session));
+      });
+    } else {
+      alertsEl.innerHTML = `
+        <div class="finops-healthy">
+          <div>
+            <b>✓ 今日活跃会话上下文全部处于健康区间</b>
+            <div style="font-size:12px;opacity:.85;margin-top:3px">未检测到高成本缓存失效或超长上下文膨胀，无需执行 /compact 止损</div>
+          </div>
+          <span class="tag pass">运行健康</span>
+        </div>`;
+    }
+  }
+
+  const simSel = document.getElementById('simTargetModel');
+  const cands = d.finops?.candidateModels || [];
+  if (simSel && cands.length > 0) {
+    const prev = simSel.value;
+    simSel.innerHTML = cands.map(c => `<option value="${esc(c.model)}">${esc(c.model)} (${esc(c.group)} · ~¥${c.blendedCnyPerM}/1M)</option>`).join('');
+    if (prev && cands.some(c => c.model === prev)) {
+      simSel.value = prev;
+    } else {
+      const preferred = cands.find(c => /flash|mini|haiku|deepseek|k2/i.test(c.model)) || cands[0];
+      if (preferred) simSel.value = preferred.model;
+    }
+  }
+
+  // 5. Anomalies & Sessions
   const anomalies = d.anomalySessions || [];
   document.getElementById('anomalyTable').innerHTML = anomalies.map(a => `
     <tr class="clickable" data-session="${esc(a.session)}">
@@ -1529,7 +1859,7 @@ function render(d) {
     tr.addEventListener('click', () => inspectSession(tr.dataset.session));
   });
 
-  // 5. Quality & Router
+  // 6. Quality & Router
   const q = d.quality || {};
   document.getElementById('qualityScore').textContent = (q.score ?? '-') + ' / 100';
   document.getElementById('qualityBadge').innerHTML = `<span class="tag ${q.status === 'good' ? 'pass' : (q.status === 'warning' ? 'warn' : 'critical')}">${esc(q.status || '-')}</span>`;
@@ -1560,9 +1890,7 @@ async function loadData(force = false) {
   const btn = document.getElementById('btnScan');
   if (force) { btn.disabled = true; btn.textContent = '扫描中…'; }
   try {
-    const res = await fetch('/api/data' + (force ? '?refresh=1' : ''), { cache: 'no-store' });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const d = await res.json();
+    const d = await api.getData(force);
     render(d);
   } catch (err) {
     document.getElementById('syncText').textContent = '连接失败';
@@ -1577,26 +1905,64 @@ document.getElementById('btnReload').addEventListener('click', () => loadData(fa
 document.getElementById('btnScan').addEventListener('click', () => loadData(true));
 document.getElementById('modelFilter')?.addEventListener('input', () => { if (state.data) render(state.data); });
 
+document.getElementById('btnRefreshBalances')?.addEventListener('click', async e => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  btn.textContent = '同步余额中…';
+  try {
+    await api.refreshBalances(null);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '刷新真实余额';
+  }
+});
+
+// Local Export intercept in Tauri pure-Rust mode
+document.querySelectorAll('.export-link').forEach(link => {
+  link.addEventListener('click', async e => {
+    if (!hasTauri) return;
+    e.preventDefault();
+    const fmt = link.dataset.format || 'csv';
+    const dim = link.dataset.dimension || '';
+    const redact = link.dataset.redact === '1';
+    const res = await api.exportData(fmt, dim, redact);
+    if (!res?.ok || !res.content) return;
+    const blob = new Blob([res.content], { type: res.mime || 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = res.filename || `token-usage.${fmt}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+});
+
 let settingsConfig = null;
+let configuredKeysMap = {};
+
 async function loadSettings() {
   const msg = document.getElementById('settingsMsg');
   msg.textContent = '';
   try {
-    const res = await fetch('/api/config', { cache: 'no-store' });
-    const d = await res.json();
+    const d = await api.getConfig();
     if (!d.ok) return;
     settingsConfig = d.config;
+    configuredKeysMap = d.configuredKeys || {};
     document.getElementById('setAutoStart').checked = Boolean(d.autoStart);
     document.getElementById('setUsdToCny').value = d.config.usdToCny ?? 7.1;
     document.getElementById('setPricingMode').value = d.config.runtime?.pricingHistoryMode || 'preserve-first';
     document.getElementById('setDailyBudget').value = d.config.runtime?.anomalyDetection?.dailyBudgetCny ?? 0;
     document.getElementById('setWarnRatio').value = d.config.runtime?.anomalyDetection?.warnRatio ?? 2.5;
+    document.getElementById('setContextWarnTokens').value = d.config.runtime?.anomalyDetection?.contextWarnTokens ?? 120000;
 
     const container = document.getElementById('settingsPricingContainer');
     const primaryId = d.config.primaryGroupId;
     container.innerHTML = (d.config.groups || []).map(g => {
       const models = Array.isArray(g.pricing?.models) ? g.pricing.models : [];
       const canDelete = g.id !== primaryId;
+      const hasKey = Boolean(configuredKeysMap[g.id]);
       return `
       <div class="table-card">
         <table>
@@ -1604,6 +1970,7 @@ async function loadSettings() {
             <tr>
               <th>
                 <span>${esc(g.label)} (${esc(g.currency || 'USD')})</span>
+                ${hasKey ? '<span class="tag pass" style="margin-left:6px">已配余额密钥</span>' : ''}
                 <span class="mono" style="margin-left:8px;font-weight:400;color:var(--fg-tertiary)">${esc((g.match || []).slice(0, 3).join(', '))}</span>
               </th>
               <th>Input</th>
@@ -1611,6 +1978,7 @@ async function loadSettings() {
               <th>
                 <div style="display:flex;align-items:center;justify-content:flex-end;gap:6px">
                   <span>Cache Read</span>
+                  <button class="btn ghost" style="height:24px;padding:0 8px;font-size:11.5px" data-bal-key="${esc(g.id)}">余额 API</button>
                   <button class="btn ghost" style="height:24px;padding:0 8px;font-size:11.5px" data-add-model="${esc(g.id)}" data-group-label="${esc(g.label)}">+ 模型</button>
                   ${canDelete ? `<button class="btn ghost danger" style="height:24px;padding:0 8px;font-size:11.5px" data-del-provider="${esc(g.id)}" data-group-label="${esc(g.label)}">移除</button>` : ''}
                 </div>
@@ -1630,14 +1998,20 @@ async function loadSettings() {
       </div>`;
     }).join('');
 
+    container.querySelectorAll('[data-bal-key]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const grp = (settingsConfig?.groups || []).find(x => x.id === btn.dataset.balKey);
+        if (grp) openBalanceKeyDrawer(grp);
+      });
+    });
     container.querySelectorAll('[data-add-model]').forEach(btn => {
       btn.addEventListener('click', () => openAddModelDrawer(btn.dataset.addModel, btn.dataset.groupLabel));
     });
     container.querySelectorAll('[data-del-provider]').forEach(btn => {
       btn.addEventListener('click', async () => {
         if (!confirm(`确认移除供应商「${btn.dataset.groupLabel}」？已有日志不会被删除。`)) return;
-        const r = await fetch(`/api/providers?id=${encodeURIComponent(btn.dataset.delProvider)}`, { method: 'DELETE' });
-        if (r.ok) { await loadSettings(); loadData(false); }
+        const r = await api.deleteProvider(btn.dataset.delProvider);
+        if (r.ok) { await loadSettings(); if (!hasTauri) loadData(false); }
       });
     });
 
@@ -1658,22 +2032,74 @@ async function loadSettings() {
 
     srcEl.querySelectorAll('[data-toggle-source]').forEach(inp => {
       inp.addEventListener('change', async () => {
-        await fetch('/api/sources', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: inp.dataset.toggleSource, toggleOnly: true, enabled: inp.checked }),
-        });
-        loadData(false);
+        await api.saveSource({ id: inp.dataset.toggleSource, toggleOnly: true, enabled: inp.checked });
+        if (!hasTauri) loadData(false);
       });
     });
     srcEl.querySelectorAll('[data-del-source]').forEach(btn => {
       btn.addEventListener('click', async () => {
         if (!confirm(`确认移除数据源「${btn.dataset.delSource}」？`)) return;
-        const r = await fetch(`/api/sources?id=${encodeURIComponent(btn.dataset.delSource)}`, { method: 'DELETE' });
-        if (r.ok) { await loadSettings(); loadData(false); }
+        const r = await api.deleteSource(btn.dataset.delSource);
+        if (r.ok) { await loadSettings(); if (!hasTauri) loadData(false); }
       });
     });
   } catch (_) {}
+}
+
+function openBalanceKeyDrawer(group) {
+  const hasKey = Boolean(configuredKeysMap[group.id]);
+  const guessProv = group.balanceProvider || (
+    /deepseek/i.test(group.id) ? 'deepseek' :
+    /kimi|moonshot/i.test(group.id) ? 'moonshot' :
+    /openrouter/i.test(group.id) ? 'openrouter' :
+    /silicon/i.test(group.id) ? 'siliconflow' : 'newapi'
+  );
+  openInspector(`真实余额同步 · ${group.label}`, `
+    <div class="card" style="padding:12px 14px;font-size:12px;color:var(--fg-secondary)">
+      🔒 API Key 采用 <b>Windows DPAPI (CryptProtectData)</b> 绑定当前系统账户加密存储于本地 <span class="mono">data/secrets.json</span>，不以明文落盘。
+    </div>
+    <div class="form-field">
+      <label>余额查询接口协议</label>
+      <select id="bkProvider">
+        <option value="deepseek" ${guessProv === 'deepseek' ? 'selected' : ''}>DeepSeek 官方余额接口</option>
+        <option value="openrouter" ${guessProv === 'openrouter' ? 'selected' : ''}>OpenRouter Credits 接口</option>
+        <option value="siliconflow" ${guessProv === 'siliconflow' ? 'selected' : ''}>SiliconFlow (硅基流动) 接口</option>
+        <option value="moonshot" ${guessProv === 'moonshot' ? 'selected' : ''}>Moonshot (Kimi 开放平台) 接口</option>
+        <option value="newapi" ${guessProv === 'newapi' ? 'selected' : ''}>NewAPI / OneAPI 兼容中转站</option>
+      </select>
+    </div>
+    <div class="form-field">
+      <label>自定义 Base URL（NewAPI 中转站必填，官方直连留空即可）</label>
+      <input id="bkBaseUrl" type="text" placeholder="例如：https://api.your-relay.com" value="${esc(group.balanceBaseUrl || '')}">
+    </div>
+    <div class="form-field">
+      <label>API Key ${hasKey ? '（当前已加密配置，留空保存可清除密钥）' : ''}</label>
+      <input id="bkApiKey" type="password" placeholder="sk-..." autocomplete="off">
+    </div>
+    <div id="bkErr" style="color:var(--red);font-size:12px"></div>
+    <button class="btn primary" style="height:36px;justify-content:center" id="bkSubmit">加密保存并立即同步余额</button>
+  `);
+  document.getElementById('bkSubmit')?.addEventListener('click', async () => {
+    const errEl = document.getElementById('bkErr');
+    const btn = document.getElementById('bkSubmit');
+    errEl.textContent = '';
+    btn.disabled = true;
+    btn.textContent = '加密并联网查询中…';
+    try {
+      const d = await api.setBalanceKey(
+        group.id,
+        document.getElementById('bkProvider').value,
+        document.getElementById('bkBaseUrl').value.trim(),
+        document.getElementById('bkApiKey').value.trim()
+      );
+      if (!d.ok) { errEl.textContent = d.error || '保存失败'; return; }
+      closeInspector();
+      await loadSettings();
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '加密保存并立即同步余额';
+    }
+  });
 }
 
 function openAddProviderDrawer() {
@@ -1699,26 +2125,21 @@ function openAddProviderDrawer() {
   document.getElementById('npSubmit')?.addEventListener('click', async () => {
     const errEl = document.getElementById('npErr');
     errEl.textContent = '';
-    const res = await fetch('/api/providers', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        label: document.getElementById('npLabel').value,
-        match: document.getElementById('npMatch').value,
-        currency: document.getElementById('npCurrency').value,
-        quotaKind: document.getElementById('npKind').value,
-        input: Number(document.getElementById('npIn').value) || 0,
-        output: Number(document.getElementById('npOut').value) || 0,
-        cacheRead: Number(document.getElementById('npCache').value) || 0,
-        quotaMonthlyTokens: Number(document.getElementById('npQuota').value) || 0,
-        memberFeeCny: Number(document.getElementById('npFee').value) || 0,
-      }),
+    const d = await api.addProvider({
+      label: document.getElementById('npLabel').value,
+      match: document.getElementById('npMatch').value,
+      currency: document.getElementById('npCurrency').value,
+      quotaKind: document.getElementById('npKind').value,
+      input: Number(document.getElementById('npIn').value) || 0,
+      output: Number(document.getElementById('npOut').value) || 0,
+      cacheRead: Number(document.getElementById('npCache').value) || 0,
+      quotaMonthlyTokens: Number(document.getElementById('npQuota').value) || 0,
+      memberFeeCny: Number(document.getElementById('npFee').value) || 0,
     });
-    const d = await res.json();
     if (!d.ok) { errEl.textContent = d.error || '添加失败'; return; }
     closeInspector();
     await loadSettings();
-    loadData(false);
+    if (!hasTauri) loadData(false);
   });
 }
 
@@ -1736,22 +2157,17 @@ function openAddModelDrawer(groupId, groupLabel) {
   document.getElementById('nmSubmit')?.addEventListener('click', async () => {
     const errEl = document.getElementById('nmErr');
     errEl.textContent = '';
-    const res = await fetch('/api/providers/models', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        groupId,
-        match: document.getElementById('nmMatch').value,
-        input: Number(document.getElementById('nmIn').value) || 0,
-        output: Number(document.getElementById('nmOut').value) || 0,
-        cacheRead: Number(document.getElementById('nmCache').value) || 0,
-      }),
+    const d = await api.addModel({
+      groupId,
+      match: document.getElementById('nmMatch').value,
+      input: Number(document.getElementById('nmIn').value) || 0,
+      output: Number(document.getElementById('nmOut').value) || 0,
+      cacheRead: Number(document.getElementById('nmCache').value) || 0,
     });
-    const d = await res.json();
     if (!d.ok) { errEl.textContent = d.error || '添加失败'; return; }
     closeInspector();
     await loadSettings();
-    loadData(false);
+    if (!hasTauri) loadData(false);
   });
 }
 
@@ -1777,21 +2193,16 @@ function openAddSourceDrawer() {
   document.getElementById('nsSubmit')?.addEventListener('click', async () => {
     const errEl = document.getElementById('nsErr');
     errEl.textContent = '';
-    const res = await fetch('/api/sources', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        tool: document.getElementById('nsTool').value,
-        root: document.getElementById('nsRoot').value,
-        filter: document.getElementById('nsFilter').value,
-        parser: document.getElementById('nsParser').value,
-      }),
+    const d = await api.saveSource({
+      tool: document.getElementById('nsTool').value,
+      root: document.getElementById('nsRoot').value,
+      filter: document.getElementById('nsFilter').value,
+      parser: document.getElementById('nsParser').value,
     });
-    const d = await res.json();
     if (!d.ok) { errEl.textContent = d.error || '接入失败'; return; }
     closeInspector();
     await loadSettings();
-    loadData(false);
+    if (!hasTauri) loadData(false);
   });
 }
 
@@ -1801,19 +2212,9 @@ document.getElementById('btnAddSource')?.addEventListener('click', openAddSource
 document.getElementById('setAutoStart')?.addEventListener('change', async e => {
   const enabled = e.target.checked;
   const msg = document.getElementById('settingsMsg');
-  try {
-    const res = await fetch('/api/autostart', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled }),
-    });
-    const d = await res.json();
-    msg.style.color = d.ok ? 'var(--green)' : 'var(--red)';
-    msg.textContent = d.ok ? (enabled ? '已开启开机自启' : '已关闭开机自启') : (d.error || '设置失败');
-  } catch (err) {
-    msg.style.color = 'var(--red)';
-    msg.textContent = err.message;
-  }
+  const d = await api.setAutoStart(enabled);
+  msg.style.color = d.ok ? 'var(--green)' : 'var(--red)';
+  msg.textContent = d.ok ? (enabled ? '已开启开机自启' : '已关闭开机自启') : (d.error || '设置失败');
 });
 
 document.getElementById('btnSaveSettings')?.addEventListener('click', async () => {
@@ -1838,19 +2239,15 @@ document.getElementById('btnSaveSettings')?.addEventListener('click', async () =
       anomalyDetection: {
         dailyBudgetCny: Number(document.getElementById('setDailyBudget').value) || 0,
         warnRatio: Number(document.getElementById('setWarnRatio').value) || 2.5,
+        contextWarnTokens: Number(document.getElementById('setContextWarnTokens').value) || 120000,
       },
       groups,
     };
-    const res = await fetch('/api/config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const d = await res.json();
+    const d = await api.saveConfig(payload);
     if (!d.ok) throw new Error(d.error || '保存失败');
     msg.style.color = 'var(--green)';
     msg.textContent = '已保存并重新计算 ✓';
-    loadData(false);
+    if (!hasTauri) loadData(false);
   } catch (err) {
     msg.style.color = 'var(--red)';
     msg.textContent = err.message;
@@ -1860,7 +2257,9 @@ document.getElementById('btnSaveSettings')?.addEventListener('click', async () =
 });
 
 loadData(false);
-setInterval(() => { if (!document.hidden) loadData(false); }, 30000);
+if (!hasTauri) {
+  setInterval(() => { if (!document.hidden) loadData(false); }, 30000);
+}
 </script>
 </body>
 </html>

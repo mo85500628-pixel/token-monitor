@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Monitor Popover</title>
+<style>
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #14161b;
+    color: #f5f5f7;
+    font: 12.5px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap {
+    height: 100vh;
+    padding: 14px 15px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    border: 1px solid rgba(255, 255, 255, .12);
+  }
+  .num { font-variant-numeric: tabular-nums; }
+  .mono { font-family: "SF Mono", "Cascadia Mono", Consolas, monospace; font-size: 11.5px; }
+
+  .top { display: flex; align-items: center; justify-content: space-between; }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #30d158; box-shadow: 0 0 0 3px rgba(48,209,88,.18); }
+  .dot.warn { background: #ff9f0a; box-shadow: 0 0 0 3px rgba(255,159,10,.2); }
+
+  .pill-btn {
+    height: 24px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(255,255,255,.12);
+    background: rgba(255,255,255,.05);
+    color: #c7c7cc;
+    font: 500 11.5px inherit;
+    cursor: pointer;
+    transition: background .14s, color .14s, border-color .14s;
+  }
+  .pill-btn:hover { background: rgba(255,255,255,.1); color: #fff; }
+  .pill-btn.on { background: rgba(10,132,255,.22); border-color: rgba(10,132,255,.45); color: #64d2ff; }
+
+  .hero {
+    background: #1c1f26;
+    border: 1px solid rgba(255,255,255,.08);
+    border-radius: 14px;
+    padding: 12px 14px;
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+  }
+  .hero-main .lbl { font-size: 11px; color: #8e8e93; }
+  .hero-main .val { font-size: 24px; font-weight: 600; letter-spacing: -.03em; margin-top: 2px; }
+  .hero-side { text-align: right; font-size: 11.5px; color: #a1a1a6; }
+  .hero-side b { color: #f5f5f7; }
+
+  .turn-box {
+    background: rgba(10, 132, 255, .09);
+    border: 1px solid rgba(10, 132, 255, .24);
+    border-radius: 12px;
+    padding: 9px 12px;
+  }
+  .turn-box.warn {
+    background: rgba(255, 159, 10, .11);
+    border-color: rgba(255, 159, 10, .32);
+  }
+  .turn-hd { display: flex; justify-content: space-between; font-size: 11px; color: #8e8e93; margin-bottom: 3px; }
+  .turn-main { display: flex; justify-content: space-between; align-items: center; font-weight: 600; font-size: 12.5px; }
+
+  .prov-list {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .prov-list::-webkit-scrollbar { width: 4px; }
+  .prov-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,.15); border-radius: 99px; }
+
+  .prov-row {
+    background: #1c1f26;
+    border: 1px solid rgba(255,255,255,.06);
+    border-radius: 11px;
+    padding: 8px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .prov-top { display: flex; justify-content: space-between; font-size: 12px; font-weight: 500; }
+  .prov-sub { display: flex; justify-content: space-between; font-size: 11px; color: #8e8e93; }
+  .track { height: 4px; border-radius: 99px; background: rgba(255,255,255,.07); overflow: hidden; }
+  .track i { display: block; height: 100%; background: linear-gradient(90deg, #0a84ff, #64d2ff); border-radius: inherit; }
+
+  .footer {
+    display: grid;
+    grid-template-columns: 1fr 1.4fr;
+    gap: 8px;
+    padding-top: 2px;
+  }
+  .btn {
+    height: 32px;
+    border-radius: 9px;
+    border: 1px solid rgba(255,255,255,.1);
+    background: #1c1f26;
+    color: #f5f5f7;
+    font: 500 12px inherit;
+    cursor: pointer;
+  }
+  .btn:hover { background: #252932; }
+  .btn.primary { background: #0a84ff; border-color: transparent; color: #fff; font-weight: 600; }
+  .btn.primary:hover { filter: brightness(1.08); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div class="brand"><span class="dot" id="dot"></span><span>Token Monitor</span></div>
+    <button class="pill-btn" id="btnHud">悬浮胶囊</button>
+  </div>
+
+  <div class="hero num">
+    <div class="hero-main">
+      <div class="lbl">今日估算消耗</div>
+      <div class="val" id="todayCost">¥0.00</div>
+    </div>
+    <div class="hero-side">
+      <div>今日 <b id="todayTok">0</b></div>
+      <div>本月 <b id="monthCost">¥0.00</b></div>
+      <div>缓存 <b id="hitRate">0%</b></div>
+    </div>
+  </div>
+
+  <div class="turn-box" id="turnBox">
+    <div class="turn-hd"><span id="turnTitle">最近一轮请求</span><span id="turnHit" class="num">-</span></div>
+    <div class="turn-main"><span class="mono" id="turnModel">等待活跃对话…</span><span class="num" id="turnDelta">-</span></div>
+  </div>
+
+  <div class="prov-list" id="provList"></div>
+
+  <div class="footer">
+    <button class="btn" id="btnRefresh">立即刷新</button>
+    <button class="btn primary" id="btnOpenMain">打开完整面板</button>
+  </div>
+</div>
+
+<script>
+const invoke = window.__TAURI__?.core?.invoke;
+const listen = window.__TAURI__?.event?.listen;
+
+function fmtTok(n) {
+  n = Number(n) || 0;
+  if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+  if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+  if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+  return String(Math.round(n));
+}
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+function render(d) {
+  if (!d) return;
+  document.getElementById('todayCost').textContent = '¥' + Number(d.anomaly?.todayCostCny || 0).toFixed(2);
+  document.getElementById('todayTok').textContent = fmtTok(d.todayTotals?.totalTokens || 0);
+  document.getElementById('monthCost').textContent = '¥' + Number(d.quota?.valueCny || 0).toFixed(2);
+  document.getElementById('hitRate').textContent = (d.totals?.cacheHitRate ?? 0) + '%';
+
+  const alerts = d.finops?.contextAlerts || [];
+  const lt = d.finops?.lastTurn;
+  const tb = document.getElementById('turnBox');
+  const dot = document.getElementById('dot');
+
+  if (alerts.length > 0) {
+    const a = alerts[0];
+    tb.className = 'turn-box warn';
+    dot.className = 'dot warn';
+    document.getElementById('turnTitle').textContent = '⚠️ 上下文膨胀提醒 · 建议 /compact';
+    document.getElementById('turnHit').textContent = `缓存 ${a.cacheHitRate}%`;
+    document.getElementById('turnModel').textContent = a.model;
+    document.getElementById('turnDelta').textContent = `${fmtTok(a.contextTokens)} · ¥${Number(a.turnCostCny).toFixed(2)}/轮`;
+  } else if (lt) {
+    tb.className = 'turn-box';
+    dot.className = 'dot';
+    document.getElementById('turnTitle').textContent = `最近一轮 · ${lt.tool}`;
+    document.getElementById('turnHit').textContent = `缓存 ${lt.cacheHitRate}%`;
+    document.getElementById('turnModel').textContent = lt.model.slice(0, 22);
+    document.getElementById('turnDelta').textContent = `+${fmtTok(lt.tokens)} · ¥${Number(lt.costCny).toFixed(2)}`;
+  }
+
+  const provs = (d.quota?.providers || []).filter(p => p.used > 0 || p.quota > 0 || p.balance?.available).slice(0, 4);
+  document.getElementById('provList').innerHTML = provs.map(p => {
+    const balTxt = p.balance?.available ? `余额 ¥${Number(p.balance.balanceCny).toFixed(2)}` : `${fmtTok(p.used)} Tokens`;
+    const pct = p.quota > 0 ? Math.min(100, p.usedPercent || 0) : 100;
+    return `<div class="prov-row num">
+      <div class="prov-top"><span>${esc(p.label)}</span><span>¥${Number(p.costCny || 0).toFixed(2)}</span></div>
+      ${p.quota > 0 ? `<div class="track"><i style="width:${pct}%"></i></div>` : ''}
+      <div class="prov-sub"><span>${balTxt}</span><span>${p.quota > 0 ? `额度 ${p.usedPercent}%` : `${p.requests} 次`}</span></div>
+    </div>`;
+  }).join('');
+}
+
+async function init() {
+  if (!invoke) return;
+  try {
+    const cfg = await invoke('cmd_get_config');
+    document.getElementById('btnHud').classList.toggle('on', Boolean(cfg?.hudVisible));
+    const d = await invoke('cmd_get_data', { force: false });
+    render(d);
+  } catch (_) {}
+}
+
+if (listen) {
+  listen('scan-updated', ev => render(ev.payload));
+  listen('hud-visibility', ev => document.getElementById('btnHud').classList.toggle('on', Boolean(ev.payload)));
+}
+
+document.getElementById('btnHud').addEventListener('click', async () => {
+  if (!invoke) return;
+  const r = await invoke('cmd_toggle_hud', {});
+  document.getElementById('btnHud').classList.toggle('on', Boolean(r?.visible));
+});
+document.getElementById('btnRefresh').addEventListener('click', () => invoke && invoke('cmd_get_data', { force: true }));
+document.getElementById('btnOpenMain').addEventListener('click', () => invoke && invoke('cmd_open_main_window', {}));
+
+init();
+</script>
+</body>
+</html>

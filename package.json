@@ -1,8 +1,8 @@
 {
   "name": "token-monitor",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "private": true,
-  "description": "Local AI coding tool Token usage and cost monitor (Tauri v2 frameless desktop app)",
+  "description": "Pure-Rust native desktop AI coding Token & FinOps monitor (Tauri v2 + bundled SQLite WAL + DPAPI)",
   "scripts": {
     "start": "node src/server.mjs --port 8640 --idle-exit 0",
     "test:node": "node --test tests/node-scanner.cjs tests/node-server.cjs tests/node-desktop.cjs",

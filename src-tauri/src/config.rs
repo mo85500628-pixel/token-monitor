@@ -1,0 +1,510 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PriceRate {
+    #[serde(default)]
+    pub match_key: String,
+    #[serde(default)]
+    pub input: f64,
+    #[serde(default)]
+    pub output: f64,
+    #[serde(default)]
+    pub cache_read: f64,
+    #[serde(default)]
+    pub cache_write: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupPricing {
+    pub models: Vec<PriceRate>,
+    pub default_rate: Option<PriceRate>,
+    pub peak: Option<PriceRate>,
+    pub offpeak: Option<PriceRate>,
+    pub peak_hours_utc: Vec<(u32, u32)>,
+    pub weekdays_only: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorGroup {
+    pub id: String,
+    pub provider_id: String,
+    pub label: String,
+    pub plan: String,
+    pub enabled: bool,
+    #[serde(rename = "match")]
+    pub match_patterns: Vec<String>,
+    pub quota_monthly_tokens: i64,
+    pub quota_kind: String,
+    pub warn_fraction: f64,
+    pub track_cache: bool,
+    pub currency: String,
+    pub member_fee_cny: f64,
+    pub notify: bool,
+    pub pricing: GroupPricing,
+    /// Optional balance API provider kind: "deepseek" | "openrouter" | "siliconflow" | "moonshot" | "newapi" | ""
+    #[serde(default)]
+    pub balance_provider: String,
+    #[serde(default)]
+    pub balance_base_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceDef {
+    pub id: String,
+    pub tool: String,
+    pub root_template: String,
+    pub root: PathBuf,
+    pub filter: String,
+    pub parser: String,
+    pub enabled: bool,
+    pub optional: bool,
+    pub use_project_index: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnomalySettings {
+    pub enabled: bool,
+    pub window_days: usize,
+    pub warn_ratio: f64,
+    pub critical_ratio: f64,
+    pub burst_tokens: i64,
+    pub daily_budget_cny: f64,
+    pub notify: bool,
+    pub context_warn_tokens: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct MonitorConfig {
+    pub raw: Value,
+    pub usd_to_cny: f64,
+    pub primary_group_id: String,
+    pub price_updated_at: String,
+    pub price_effective_from: String,
+    pub pricing_version: String,
+    pub pricing_fingerprint: String,
+    pub pricing_history_mode: String,
+    pub source_watch_enabled: bool,
+    pub anomaly: AnomalySettings,
+    pub sources: Vec<SourceDef>,
+    pub provider_plugins: Value,
+    pub groups: Vec<MonitorGroup>,
+    pub fallback_group: MonitorGroup,
+}
+
+pub fn home_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn resolve_source_root(template: &str, app_dir: &Path) -> PathBuf {
+    let home = home_dir().to_string_lossy().to_string();
+    let app = app_dir.to_string_lossy().to_string();
+    let mut expanded = template.replace("{home}", &home).replace("{app}", &app);
+    // Expand %VAR%
+    while let Some(start) = expanded.find('%') {
+        if let Some(end_rel) = expanded[start + 1..].find('%') {
+            let end = start + 1 + end_rel;
+            let var_name = &expanded[start + 1..end];
+            let replacement = std::env::var(var_name).unwrap_or_default();
+            expanded.replace_range(start..=end, &replacement);
+        } else {
+            break;
+        }
+    }
+    let p = PathBuf::from(&expanded);
+    if p.is_absolute() {
+        p
+    } else {
+        app_dir.join(p)
+    }
+}
+
+pub fn default_config_json() -> Value {
+    json!({
+        "version": 1,
+        "usdToCny": 7.1,
+        "runtime": {
+            "sourceChangeWatchEnabled": true,
+            "pricingHistoryMode": "preserve-first",
+            "anomalyDetection": {
+                "enabled": true,
+                "windowDays": 14,
+                "warnRatio": 2.5,
+                "criticalRatio": 4.0,
+                "burstTokens": 0,
+                "dailyBudgetCny": 0,
+                "contextWarnTokens": 120000,
+                "notify": true
+            }
+        },
+        "priceEffectiveFrom": "2026-10-31",
+        "priceUpdatedAt": "2026-10-31",
+        "pricingVersion": "v3.0 默认基线费率",
+        "primaryGroupId": "kimi",
+        "sources": [
+            { "id": "kimi-code", "tool": "Kimi Code", "root": "{home}\\.kimi-code\\sessions", "filter": "wire.jsonl", "parser": "kimi-code", "enabled": true, "optional": true, "useProjectIndex": true },
+            { "id": "claude-code", "tool": "Claude Code", "root": "{home}\\.claude\\projects", "filter": "*.jsonl", "parser": "claude-jsonl", "enabled": true, "optional": true, "useProjectIndex": false },
+            { "id": "codex", "tool": "Codex", "root": "{home}\\.codex\\sessions", "filter": "*.jsonl", "parser": "codex-jsonl", "enabled": true, "optional": true, "useProjectIndex": false },
+            { "id": "antigravity", "tool": "Antigravity", "root": "{home}\\.gemini\\antigravity\\brain", "filter": "transcript.jsonl", "parser": "antigravity-jsonl", "enabled": true, "optional": true, "useProjectIndex": false }
+        ],
+        "groups": [
+            {
+                "id": "kimi",
+                "label": "Kimi",
+                "plan": "Kimi 会员 199 档",
+                "match": ["kimi-for-coding/", "kimi-code/", "9router/kimi-", "9router/k3", "9router/k2"],
+                "quotaMonthlyTokens": 300000000,
+                "quotaKind": "subscription",
+                "warnFraction": 0.3333333333,
+                "trackCache": true,
+                "currency": "CNY",
+                "memberFeeCny": 199,
+                "notify": true,
+                "balanceProvider": "moonshot",
+                "pricing": {
+                    "models": [
+                        { "match": "k3.1-pro-highspeed", "input": 26.0, "output": 136.0, "cacheRead": 0.1944 },
+                        { "match": "k3.1-pro", "input": 1.9437, "output": 10.1671, "cacheRead": 0.1944 },
+                        { "match": "k2.7-code", "input": 0.9711, "output": 4.0337, "cacheRead": 0.1942 },
+                        { "match": "k3", "input": 2.9879, "output": 14.9395, "cacheRead": 0.2988 }
+                    ],
+                    "default": { "input": 1.94, "output": 10.16, "cacheRead": 0.194 }
+                }
+            },
+            {
+                "id": "antigravity",
+                "label": "Antigravity（Gemini）",
+                "plan": "Google Gemini API 按量估算",
+                "match": ["gemini-", "antigravity/"],
+                "quotaMonthlyTokens": 0,
+                "quotaKind": "payg",
+                "trackCache": true,
+                "currency": "USD",
+                "pricing": {
+                    "models": [
+                        { "match": "flash-lite", "input": 0.10, "output": 0.40, "cacheRead": 0.025 },
+                        { "match": "flash", "input": 0.30, "output": 2.50, "cacheRead": 0.075 },
+                        { "match": "gemini-4-neon", "input": 1.25, "output": 10.0, "cacheRead": 0.3125 },
+                        { "match": "gemini-4-carbon", "input": 1.25, "output": 10.0, "cacheRead": 0.3125 },
+                        { "match": "pro", "input": 1.25, "output": 10.0, "cacheRead": 0.3125 }
+                    ],
+                    "default": { "input": 1.25, "output": 10.0, "cacheRead": 0.3125 }
+                }
+            },
+            {
+                "id": "gpt",
+                "label": "GPT（OpenAI）",
+                "plan": "GPT 按量估算",
+                "match": ["gpt-", "openai/"],
+                "quotaMonthlyTokens": 0,
+                "quotaKind": "payg",
+                "trackCache": true,
+                "currency": "USD",
+                "pricing": {
+                    "models": [
+                        { "match": "gpt-6.1-terra", "input": 1.0, "output": 5.0, "cacheRead": 0.05, "cacheWrite": 1.25 },
+                        { "match": "gpt-6-luna", "input": 0.10, "output": 0.50 }
+                    ],
+                    "default": { "input": 1.0, "output": 5.0, "cacheRead": 0.10 }
+                }
+            },
+            {
+                "id": "anthropic",
+                "label": "Anthropic（Claude）",
+                "plan": "Claude API 按量费率",
+                "match": ["claude-"],
+                "quotaMonthlyTokens": 0,
+                "quotaKind": "payg",
+                "trackCache": true,
+                "currency": "USD",
+                "pricing": {
+                    "models": [
+                        { "match": "claude-haiku-5.5", "input": 0.10, "cacheRead": 0.01, "cacheWrite": 0.125, "output": 0.50 },
+                        { "match": "sonnet", "input": 3.0, "cacheRead": 0.30, "cacheWrite": 3.75, "output": 15.0 }
+                    ],
+                    "default": { "input": 3.0, "cacheRead": 0.30, "output": 15.0 }
+                }
+            },
+            {
+                "id": "deepseek",
+                "label": "DeepSeek",
+                "plan": "DeepSeek 按量分时计费",
+                "match": ["deepseek"],
+                "quotaMonthlyTokens": 0,
+                "quotaKind": "payg",
+                "trackCache": false,
+                "currency": "USD",
+                "balanceProvider": "deepseek",
+                "pricing": {
+                    "peakHoursUtc": [[1, 4], [6, 10]],
+                    "weekdaysOnly": true,
+                    "peak": { "input": 0.30, "output": 1.20, "cacheRead": 0.006, "cacheWrite": 0.30 },
+                    "offpeak": { "input": 0.15, "output": 0.60, "cacheRead": 0.003, "cacheWrite": 0.15 }
+                }
+            }
+        ],
+        "fallbackGroup": {
+            "id": "unknown",
+            "label": "未分类模型",
+            "plan": "未配置",
+            "quotaMonthlyTokens": 0,
+            "quotaKind": "unknown",
+            "trackCache": false,
+            "currency": "CNY",
+            "pricing": { "models": [], "default": null }
+        }
+    })
+}
+
+fn parse_rate(v: &Value) -> Option<PriceRate> {
+    if !v.is_object() {
+        return None;
+    }
+    Some(PriceRate {
+        match_key: v.get("match").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        input: v.get("input").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        output: v.get("output").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        cache_read: v.get("cacheRead").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        cache_write: v.get("cacheWrite").and_then(|x| x.as_f64()).unwrap_or(0.0),
+    })
+}
+
+fn parse_group(v: &Value, is_fallback: bool) -> MonitorGroup {
+    let id = v
+        .get("id")
+        .and_then(|x| x.as_str())
+        .unwrap_or(if is_fallback { "unknown" } else { "" })
+        .to_string();
+    let provider_id = v
+        .get("providerId")
+        .and_then(|x| x.as_str())
+        .unwrap_or(&id)
+        .to_string();
+    let label = v
+        .get("label")
+        .and_then(|x| x.as_str())
+        .unwrap_or(if is_fallback { "未分类模型" } else { &id })
+        .to_string();
+    let plan = v
+        .get("plan")
+        .and_then(|x| x.as_str())
+        .unwrap_or(if is_fallback { "未配置" } else { "" })
+        .to_string();
+    let enabled = v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(true);
+    let match_patterns = v
+        .get("match")
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|i| i.as_str().map(|s| s.to_string()))
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let quota_monthly_tokens = v.get("quotaMonthlyTokens").and_then(|x| x.as_i64()).unwrap_or(0);
+    let quota_kind = v
+        .get("quotaKind")
+        .and_then(|x| x.as_str())
+        .unwrap_or(if is_fallback { "unknown" } else { "payg" })
+        .to_string();
+    let warn_fraction = v.get("warnFraction").and_then(|x| x.as_f64()).unwrap_or(1.0 / 3.0);
+    let track_cache = v.get("trackCache").and_then(|x| x.as_bool()).unwrap_or(!is_fallback);
+    let currency = v
+        .get("currency")
+        .and_then(|x| x.as_str())
+        .unwrap_or("CNY")
+        .to_uppercase();
+    let member_fee_cny = v.get("memberFeeCny").and_then(|x| x.as_f64()).unwrap_or(0.0);
+    let notify = v.get("notify").and_then(|x| x.as_bool()).unwrap_or(false);
+    let default_bp = match id.as_str() {
+        "deepseek" => "deepseek",
+        "openrouter" => "openrouter",
+        "siliconflow" => "siliconflow",
+        "kimi" => "moonshot",
+        _ => "",
+    };
+    let balance_provider = v
+        .get("balanceProvider")
+        .and_then(|x| x.as_str())
+        .unwrap_or(default_bp)
+        .to_string();
+    let balance_base_url = v
+        .get("balanceBaseUrl")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let p = v.get("pricing").cloned().unwrap_or(Value::Null);
+    let models = p
+        .get("models")
+        .and_then(|x| x.as_array())
+        .map(|arr| arr.iter().filter_map(parse_rate).collect())
+        .unwrap_or_default();
+    let default_rate = p.get("default").and_then(parse_rate);
+    let peak = p.get("peak").and_then(parse_rate);
+    let offpeak = p.get("offpeak").and_then(parse_rate);
+    let weekdays_only = p.get("weekdaysOnly").and_then(|x| x.as_bool()).unwrap_or(true);
+    let peak_hours_utc = p
+        .get("peakHoursUtc")
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|pair| {
+                    let a = pair.as_array()?;
+                    Some((a.first()?.as_u64()? as u32, a.get(1)?.as_u64()? as u32))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    MonitorGroup {
+        id,
+        provider_id,
+        label,
+        plan,
+        enabled,
+        match_patterns,
+        quota_monthly_tokens,
+        quota_kind,
+        warn_fraction,
+        track_cache,
+        currency,
+        member_fee_cny,
+        notify,
+        pricing: GroupPricing {
+            models,
+            default_rate,
+            peak,
+            offpeak,
+            peak_hours_utc,
+            weekdays_only,
+        },
+        balance_provider,
+        balance_base_url,
+    }
+}
+
+pub fn write_json_atomic(path: &Path, val: &Value) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let text = serde_json::to_string_pretty(val).map_err(|e| e.to_string())?;
+    fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+pub fn load_monitor_config(config_path: &Path, app_dir: &Path) -> Result<MonitorConfig, String> {
+    if !config_path.exists() {
+        let def = default_config_json();
+        write_json_atomic(config_path, &def)?;
+    }
+    let raw_text = fs::read_to_string(config_path).map_err(|e| e.to_string())?;
+    let trimmed = raw_text.trim_start_matches('\u{feff}');
+    let raw: Value = serde_json::from_str(trimmed).map_err(|e| format!("配置 JSON 解析失败: {e}"))?;
+
+    let mut fp_clone = raw.clone();
+    if let Some(obj) = fp_clone.as_object_mut() {
+        for k in ["runtime", "sources", "priceUpdatedAt", "priceEffectiveFrom", "pricingVersion"] {
+            obj.remove(k);
+        }
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(serde_json::to_string(&fp_clone).unwrap_or_default().as_bytes());
+    let pricing_fingerprint = hex::encode_upper(hasher.finalize());
+
+    let runtime = raw.get("runtime").cloned().unwrap_or(Value::Null);
+    let anom = runtime.get("anomalyDetection").cloned().unwrap_or(Value::Null);
+
+    let groups: Vec<MonitorGroup> = raw
+        .get("groups")
+        .and_then(|x| x.as_array())
+        .map(|arr| arr.iter().map(|g| parse_group(g, false)).collect())
+        .unwrap_or_default();
+    let fallback_group = parse_group(raw.get("fallbackGroup").unwrap_or(&Value::Null), true);
+
+    let sources: Vec<SourceDef> = raw
+        .get("sources")
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|s| {
+                    let root_tpl = s.get("root").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    SourceDef {
+                        id: s.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                        tool: s.get("tool").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                        root: resolve_source_root(&root_tpl, app_dir),
+                        root_template: root_tpl,
+                        filter: s.get("filter").and_then(|x| x.as_str()).unwrap_or("*").to_string(),
+                        parser: s.get("parser").and_then(|x| x.as_str()).unwrap_or("generic-jsonl").to_string(),
+                        enabled: s.get("enabled").and_then(|x| x.as_bool()).unwrap_or(true),
+                        optional: s.get("optional").and_then(|x| x.as_bool()).unwrap_or(false),
+                        use_project_index: s.get("useProjectIndex").and_then(|x| x.as_bool()).unwrap_or(false),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let primary_group_id = raw
+        .get("primaryGroupId")
+        .and_then(|x| x.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| groups.first().map(|g| g.id.clone()).unwrap_or_else(|| "unknown".into()));
+
+    let price_updated_at = raw.get("priceUpdatedAt").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let price_effective_from = raw
+        .get("priceEffectiveFrom")
+        .and_then(|x| x.as_str())
+        .unwrap_or(&price_updated_at)
+        .to_string();
+
+    let provider_plugins = raw.get("providerPlugins").cloned().unwrap_or_else(|| json!([]));
+
+    Ok(MonitorConfig {
+        usd_to_cny: raw.get("usdToCny").and_then(|x| x.as_f64()).unwrap_or(7.1),
+        primary_group_id,
+        price_updated_at,
+        price_effective_from,
+        pricing_version: raw.get("pricingVersion").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        pricing_fingerprint,
+        pricing_history_mode: runtime
+            .get("pricingHistoryMode")
+            .and_then(|x| x.as_str())
+            .unwrap_or("preserve-first")
+            .to_string(),
+        source_watch_enabled: runtime
+            .get("sourceChangeWatchEnabled")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(true),
+        anomaly: AnomalySettings {
+            enabled: anom.get("enabled").and_then(|x| x.as_bool()).unwrap_or(true),
+            window_days: anom.get("windowDays").and_then(|x| x.as_u64()).unwrap_or(14) as usize,
+            warn_ratio: anom.get("warnRatio").and_then(|x| x.as_f64()).unwrap_or(2.5),
+            critical_ratio: anom.get("criticalRatio").and_then(|x| x.as_f64()).unwrap_or(4.0),
+            burst_tokens: anom.get("burstTokens").and_then(|x| x.as_i64()).unwrap_or(0),
+            daily_budget_cny: anom.get("dailyBudgetCny").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            notify: anom.get("notify").and_then(|x| x.as_bool()).unwrap_or(true),
+            context_warn_tokens: anom.get("contextWarnTokens").and_then(|x| x.as_i64()).unwrap_or(120_000),
+        },
+        sources,
+        provider_plugins,
+        groups,
+        fallback_group,
+        raw,
+    })
+}

@@ -1,20 +1,18 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for Token Monitor frameless main window",
-  "windows": ["main"],
-  "remote": {
-    "urls": [
-      "http://127.0.0.1:8640/*",
-      "http://localhost:8640/*"
-    ]
-  },
+  "description": "Capabilities for Token Monitor main, tray-popover, and mini-hud windows",
+  "windows": ["main", "tray-popover", "mini-hud"],
   "permissions": [
     "core:default",
+    "core:event:default",
     "core:window:allow-start-dragging",
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
     "core:window:allow-hide",
-    "core:window:allow-close"
+    "core:window:allow-show",
+    "core:window:allow-set-focus",
+    "core:window:allow-close",
+    "core:window:allow-set-position"
   ]
 }

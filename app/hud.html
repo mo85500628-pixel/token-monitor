@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Monitor HUD</title>
+<style>
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent;
+    font: 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .capsule {
+    margin: 2px 4px;
+    height: 42px;
+    padding: 0 12px 0 13px;
+    border-radius: 999px;
+    background: rgba(18, 20, 26, .92);
+    border: 1px solid rgba(255, 255, 255, .15);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 9px;
+    color: #f5f5f7;
+    cursor: grab;
+    transition: border-color .22s, background .22s;
+  }
+  .capsule.pulse { border-color: rgba(100, 210, 255, .75); background: rgba(20, 30, 46, .95); }
+  .capsule.warn { border-color: rgba(255, 159, 10, .75); background: rgba(36, 26, 14, .95); }
+  .num { font-variant-numeric: tabular-nums; }
+
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #30d158;
+    box-shadow: 0 0 8px #30d158;
+    flex: none;
+  }
+  .capsule.warn .dot { background: #ff9f0a; box-shadow: 0 0 8px #ff9f0a; }
+
+  .info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .row1 { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row2 { font-size: 10.5px; color: #a1a1a6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .capsule.warn .row2 { color: #ffb340; }
+
+  .close-btn {
+    width: 20px;
+    height: 20px;
+    border: none;
+    border-radius: 50%;
+    background: rgba(255,255,255,.07);
+    color: #a1a1a6;
+    font-size: 11px;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+    flex: none;
+  }
+  .close-btn:hover { background: rgba(255,69,58,.85); color: #fff; }
+</style>
+</head>
+<body>
+<div class="capsule num" id="cap">
+  <span class="dot"></span>
+  <div class="info">
+    <div class="row1" id="r1">今日 ¥0.00 · 0</div>
+    <div class="row2" id="r2">实时监听中…</div>
+  </div>
+  <button class="close-btn" id="btnHide" title="隐藏悬浮胶囊">×</button>
+</div>
+
+<script>
+const t = window.__TAURI__;
+const invoke = t?.core?.invoke;
+const listen = t?.event?.listen;
+const win = t?.window?.getCurrentWindow?.();
+let lastTs = 0;
+
+function fmtTok(n) {
+  n = Number(n) || 0;
+  if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+  if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+  if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+  return String(Math.round(n));
+}
+
+function render(d) {
+  if (!d) return;
+  const cap = document.getElementById('cap');
+  const cost = Number(d.anomaly?.todayCostCny || 0).toFixed(2);
+  const tok = fmtTok(d.todayTotals?.totalTokens || 0);
+  document.getElementById('r1').textContent = `今日 ¥${cost} · ${tok}`;
+
+  const alerts = d.finops?.contextAlerts || [];
+  const lt = d.finops?.lastTurn;
+  if (alerts.length > 0) {
+    const a = alerts[0];
+    cap.classList.add('warn');
+    document.getElementById('r2').textContent = `⚠️ ${fmtTok(a.contextTokens)} 缓存${a.cacheHitRate}% · 建议 /compact`;
+  } else if (lt) {
+    cap.classList.remove('warn');
+    document.getElementById('r2').textContent = `+${fmtTok(lt.tokens)} · ¥${Number(lt.costCny).toFixed(2)} · 缓存 ${lt.cacheHitRate}%`;
+    if (lt.ts && lt.ts !== lastTs && lastTs !== 0) {
+      cap.classList.add('pulse');
+      setTimeout(() => cap.classList.remove('pulse'), 1400);
+    }
+    lastTs = lt.ts || 0;
+  }
+}
+
+document.getElementById('cap').addEventListener('mousedown', e => {
+  if (e.target.closest('#btnHide')) return;
+  if (e.button === 0 && e.detail === 1 && win) { try { win.startDragging(); } catch (_) {} }
+});
+document.getElementById('cap').addEventListener('dblclick', () => invoke && invoke('cmd_open_main_window', {}));
+document.getElementById('btnHide').addEventListener('click', e => {
+  e.stopPropagation();
+  if (invoke) invoke('cmd_toggle_hud', { visible: false });
+});
+
+if (listen) listen('scan-updated', ev => render(ev.payload));
+if (invoke) invoke('cmd_get_data', { force: false }).then(render).catch(() => {});
+</script>
+</body>
+</html>

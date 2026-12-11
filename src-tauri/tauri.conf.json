@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Token Monitor",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "identifier": "com.local.token-monitor",
   "build": {
     "frontendDist": "../app"
@@ -12,6 +12,7 @@
       {
         "label": "main",
         "title": "Token Monitor",
+        "url": "monitor-ui.html",
         "width": 1280,
         "height": 860,
         "minWidth": 960,
@@ -19,6 +20,33 @@
         "center": true,
         "resizable": true,
         "decorations": false
+      },
+      {
+        "label": "tray-popover",
+        "title": "Token Monitor Popover",
+        "url": "popover.html",
+        "width": 340,
+        "height": 448,
+        "resizable": false,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "focus": true
+      },
+      {
+        "label": "mini-hud",
+        "title": "Token Monitor HUD",
+        "url": "hud.html",
+        "width": 276,
+        "height": 48,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "shadow": false
       }
     ],
     "security": {
