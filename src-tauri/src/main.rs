@@ -404,9 +404,24 @@ fn ensure_hud_window(app: &AppHandle) -> Option<WebviewWindow> {
         .always_on_top(true)
         .skip_taskbar(true)
         .visible(false)
+        .focused(false)
         .shadow(false)
         .build()
         .ok()
+}
+
+struct PopoverState {
+    last_blur_hide: Mutex<Option<Instant>>,
+    suppress_blur_until: Mutex<Option<Instant>>,
+}
+
+impl PopoverState {
+    fn new() -> Self {
+        Self {
+            last_blur_hide: Mutex::new(None),
+            suppress_blur_until: Mutex::new(None),
+        }
+    }
 }
 
 fn toggle_popover_at(app: &AppHandle, click_x: f64, click_y: f64) {
@@ -418,11 +433,58 @@ fn toggle_popover_at(app: &AppHandle, click_x: f64, click_y: f64) {
         let _ = pop.hide();
         return;
     }
+    // Prevent re-opening right after Focused(false) hid it when the user clicked the tray icon to dismiss
+    if let Some(ps) = app.try_state::<PopoverState>() {
+        if let Ok(guard) = ps.last_blur_hide.lock() {
+            if let Some(ts) = *guard {
+                if ts.elapsed() < Duration::from_millis(350) {
+                    return;
+                }
+            }
+        }
+    }
+
     let scale = pop.scale_factor().unwrap_or(1.0);
-    let w = (340.0 * scale) as i32;
-    let h = (448.0 * scale) as i32;
-    let x = (click_x as i32 - w / 2).max(12);
-    let y = (click_y as i32 - h - 12).max(12);
+    let w = (340.0 * scale).round() as i32;
+    let h = (448.0 * scale).round() as i32;
+    let cx = click_x.round() as i32;
+    let cy = click_y.round() as i32;
+
+    // Find monitor containing click point so popover never clips off the right/top/bottom screen edge
+    let mon_opt = pop
+        .available_monitors()
+        .ok()
+        .and_then(|list| {
+            list.into_iter().find(|m| {
+                let p = m.position();
+                let s = m.size();
+                cx >= p.x && cx < p.x + s.width as i32 && cy >= p.y && cy < p.y + s.height as i32
+            })
+        })
+        .or_else(|| pop.primary_monitor().ok().flatten());
+
+    let (x, y) = if let Some(mon) = mon_opt {
+        let mp = mon.position();
+        let ms = mon.size();
+        let margin = (12.0 * mon.scale_factor()).round() as i32;
+        let min_x = mp.x + margin;
+        let max_x = (mp.x + ms.width as i32 - w - margin).max(min_x);
+        let x_clamped = (cx - w / 2).clamp(min_x, max_x);
+
+        let min_y = mp.y + margin;
+        let max_y = (mp.y + ms.height as i32 - h - margin).max(min_y);
+        // If tray icon is in top half (top taskbar), open below cursor; otherwise open above cursor
+        let raw_y = if cy < mp.y + (ms.height as i32 / 2) {
+            cy + margin
+        } else {
+            cy - h - margin
+        };
+        let y_clamped = raw_y.clamp(min_y, max_y);
+        (x_clamped, y_clamped)
+    } else {
+        ((cx - w / 2).max(12), (cy - h - 12).max(12))
+    };
+
     let _ = pop.set_position(PhysicalPosition::new(x, y));
     let _ = pop.show();
     let _ = pop.set_focus();
@@ -433,6 +495,11 @@ fn set_hud_visible(app: &AppHandle, visible: Option<bool>) -> bool {
     if !already_exists && visible == Some(false) {
         let _ = app.emit("hud-visibility", false);
         return false;
+    }
+    if let Some(ps) = app.try_state::<PopoverState>() {
+        if let Ok(mut g) = ps.suppress_blur_until.lock() {
+            *g = Some(Instant::now() + Duration::from_millis(450));
+        }
     }
     let Some(hud) = ensure_hud_window(app) else {
         return false;
@@ -456,6 +523,11 @@ fn set_hud_visible(app: &AppHandle, visible: Option<bool>) -> bool {
         let _ = hud.show();
     } else {
         let _ = hud.hide();
+    }
+    if let Some(pop) = app.get_webview_window("tray-popover") {
+        if pop.is_visible().unwrap_or(false) {
+            let _ = pop.set_focus();
+        }
     }
     let _ = app.emit("hud-visibility", target);
     target
@@ -1184,6 +1256,7 @@ fn main() {
     tauri::Builder::default()
         .manage(engine.clone())
         .manage(fast_cache)
+        .manage(PopoverState::new())
         .invoke_handler(tauri::generate_handler![
             cmd_get_data,
             cmd_get_day,
@@ -1266,7 +1339,20 @@ fn main() {
             }
             WindowEvent::Focused(false) => {
                 if window.label() == "tray-popover" {
-                    let _ = window.hide();
+                    let app = window.app_handle();
+                    let suppressed = app
+                        .try_state::<PopoverState>()
+                        .and_then(|ps| ps.suppress_blur_until.lock().ok().and_then(|g| *g))
+                        .map(|until| Instant::now() < until)
+                        .unwrap_or(false);
+                    if !suppressed {
+                        if let Some(ps) = app.try_state::<PopoverState>() {
+                            if let Ok(mut g) = ps.last_blur_hide.lock() {
+                                *g = Some(Instant::now());
+                            }
+                        }
+                        let _ = window.hide();
+                    }
                 }
             }
             _ => {}

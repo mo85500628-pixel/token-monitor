@@ -54,7 +54,10 @@
     display: flex;
     justify-content: space-between;
     align-items: baseline;
+    cursor: pointer;
+    transition: border-color .14s, background .14s;
   }
+  .hero:hover { border-color: rgba(255,255,255,.2); background: #22262f; }
   .hero-main .lbl { font-size: 11px; color: #8e8e93; }
   .hero-main .val { font-size: 24px; font-weight: 600; letter-spacing: -.03em; margin-top: 2px; }
   .hero-side { text-align: right; font-size: 11.5px; color: #a1a1a6; }
@@ -65,7 +68,10 @@
     border: 1px solid rgba(10, 132, 255, .24);
     border-radius: 12px;
     padding: 9px 12px;
+    cursor: pointer;
+    transition: border-color .14s, filter .14s;
   }
+  .turn-box:hover { filter: brightness(1.12); border-color: rgba(10, 132, 255, .45); }
   .turn-box.warn {
     background: rgba(255, 159, 10, .11);
     border-color: rgba(255, 159, 10, .32);
@@ -150,8 +156,11 @@
 </div>
 
 <script>
-const invoke = window.__TAURI__?.core?.invoke;
-const listen = window.__TAURI__?.event?.listen;
+const t = window.__TAURI__;
+const invoke = t?.core?.invoke;
+const listen = t?.event?.listen;
+const curWin = t?.window?.getCurrentWindow?.();
+let hasCtxAlert = false;
 
 function fmtTok(n) {
   n = Number(n) || 0;
@@ -170,6 +179,7 @@ function render(d) {
   document.getElementById('hitRate').textContent = (d.totals?.cacheHitRate ?? 0) + '%';
 
   const alerts = d.finops?.contextAlerts || [];
+  hasCtxAlert = alerts.length > 0;
   const lt = d.finops?.lastTurn;
   const tb = document.getElementById('turnBox');
   const dot = document.getElementById('dot');
@@ -223,8 +233,32 @@ document.getElementById('btnHud').addEventListener('click', async () => {
   const r = await invoke('cmd_toggle_hud', {});
   document.getElementById('btnHud').classList.toggle('on', Boolean(r?.visible));
 });
-document.getElementById('btnRefresh').addEventListener('click', () => invoke && invoke('cmd_get_data', { force: true }));
+document.getElementById('btnRefresh').addEventListener('click', async e => {
+  if (!invoke) return;
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  btn.textContent = '刷新中…';
+  try {
+    const d = await invoke('cmd_get_data', { force: true });
+    render(d);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '立即刷新';
+  }
+});
 document.getElementById('btnOpenMain').addEventListener('click', () => invoke && invoke('cmd_open_main_window', {}));
+document.getElementById('turnBox').addEventListener('click', () => {
+  if (invoke) invoke('cmd_open_main_window', { tab: hasCtxAlert ? 'finops' : 'sessions' });
+});
+document.querySelector('.hero').addEventListener('click', () => {
+  if (invoke) invoke('cmd_open_main_window', { tab: 'overview' });
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && curWin) {
+    try { curWin.hide(); } catch (_) {}
+  }
+});
+window.addEventListener('focus', init);
 
 init();
 </script>
