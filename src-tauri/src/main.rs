@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -30,7 +30,7 @@ use std::os::windows::process::CommandExt;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, PhysicalPosition, State, WindowEvent,
+    AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 
 #[cfg(target_os = "windows")]
@@ -53,6 +53,7 @@ struct EngineCore {
     balances_loaded: bool,
     router_cache: Option<(Instant, Value)>,
     cache: Option<Value>,
+    fast_cache: Arc<Mutex<Option<Value>>>,
     last_scan_at: Option<Instant>,
     last_scan_ms: f64,
     notified_signatures: HashSet<String>,
@@ -63,15 +64,20 @@ impl EngineCore {
         let data_dir = app_dir.join("data");
         let _ = fs::create_dir_all(&data_dir);
         let config_path = app_dir.join("monitor-config.json");
+        let snapshot_path = data_dir.join("snapshot.json");
+        let initial_snap: Option<Value> = fs::read_to_string(&snapshot_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok());
+        let initial_cfg = load_monitor_config(&config_path, &app_dir).ok();
         Self {
             ledger_path: data_dir.join("usage-ledger.sqlite"),
             notes_path: data_dir.join("heatmap-notes.json"),
             history_path: data_dir.join("history.json"),
-            snapshot_path: data_dir.join("snapshot.json"),
+            snapshot_path,
             secrets_path: data_dir.join("secrets.json"),
             app_dir,
             config_path,
-            cfg: None,
+            cfg: initial_cfg,
             file_state: HashMap::new(),
             records: Vec::new(),
             first_cost_map: HashMap::new(),
@@ -79,7 +85,8 @@ impl EngineCore {
             balances: HashMap::new(),
             balances_loaded: false,
             router_cache: None,
-            cache: None,
+            cache: initial_snap.clone(),
+            fast_cache: Arc::new(Mutex::new(initial_snap)),
             last_scan_at: None,
             last_scan_ms: 0.0,
             notified_signatures: HashSet::new(),
@@ -209,6 +216,9 @@ impl EngineCore {
 
         self.update_history(&data, &cfg.pricing_fingerprint);
         let _ = write_json_atomic(&self.snapshot_path, &data);
+        if let Ok(mut fc) = self.fast_cache.lock() {
+            *fc = Some(data.clone());
+        }
         self.cache = Some(data.clone());
         Ok(data)
     }
@@ -355,6 +365,8 @@ fn show_main_window(app: &AppHandle, tab: Option<&str>) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
+        let _ = window.set_always_on_top(true);
+        let _ = window.set_always_on_top(false);
         let _ = window.set_focus();
         if let Some(t) = tab {
             let _ = app.emit("navigate-tab", t);
@@ -362,8 +374,43 @@ fn show_main_window(app: &AppHandle, tab: Option<&str>) {
     }
 }
 
+fn ensure_popover_window(app: &AppHandle) -> Option<WebviewWindow> {
+    if let Some(w) = app.get_webview_window("tray-popover") {
+        return Some(w);
+    }
+    WebviewWindowBuilder::new(app, "tray-popover", WebviewUrl::App("popover.html".into()))
+        .title("Token Monitor Popover")
+        .inner_size(340.0, 448.0)
+        .resizable(false)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible(false)
+        .focused(true)
+        .build()
+        .ok()
+}
+
+fn ensure_hud_window(app: &AppHandle) -> Option<WebviewWindow> {
+    if let Some(w) = app.get_webview_window("mini-hud") {
+        return Some(w);
+    }
+    WebviewWindowBuilder::new(app, "mini-hud", WebviewUrl::App("hud.html".into()))
+        .title("Token Monitor HUD")
+        .inner_size(276.0, 48.0)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible(false)
+        .shadow(false)
+        .build()
+        .ok()
+}
+
 fn toggle_popover_at(app: &AppHandle, click_x: f64, click_y: f64) {
-    let Some(pop) = app.get_webview_window("tray-popover") else {
+    let Some(pop) = ensure_popover_window(app) else {
         show_main_window(app, None);
         return;
     };
@@ -382,7 +429,12 @@ fn toggle_popover_at(app: &AppHandle, click_x: f64, click_y: f64) {
 }
 
 fn set_hud_visible(app: &AppHandle, visible: Option<bool>) -> bool {
-    let Some(hud) = app.get_webview_window("mini-hud") else {
+    let already_exists = app.get_webview_window("mini-hud").is_some();
+    if !already_exists && visible == Some(false) {
+        let _ = app.emit("hud-visibility", false);
+        return false;
+    }
+    let Some(hud) = ensure_hud_window(app) else {
         return false;
     };
     let cur = hud.is_visible().unwrap_or(false);
@@ -409,17 +461,32 @@ fn set_hud_visible(app: &AppHandle, visible: Option<bool>) -> bool {
     target
 }
 
-// ---------------- Tauri Commands ----------------
+struct FastCache(Arc<Mutex<Option<Value>>>);
+
+// ---------------- Tauri Async Commands (Non-blocking UI Thread) ----------------
 
 #[tauri::command]
-fn cmd_get_data(app: AppHandle, state: State<'_, SharedEngine>, force: Option<bool>) -> Result<Value, String> {
-    scan_and_emit(&app, state.inner(), force.unwrap_or(false))
+async fn cmd_get_data(
+    app: AppHandle,
+    state: State<'_, SharedEngine>,
+    fast: State<'_, FastCache>,
+    force: Option<bool>,
+) -> Result<Value, String> {
+    let is_force = force.unwrap_or(false);
+    if !is_force {
+        if let Ok(fc) = fast.0.lock() {
+            if let Some(cached) = fc.as_ref() {
+                return Ok(cached.clone());
+            }
+        }
+    }
+    scan_and_emit(&app, state.inner(), is_force)
 }
 
 #[tauri::command]
-fn cmd_get_day(state: State<'_, SharedEngine>, date: String) -> Result<Value, String> {
+async fn cmd_get_day(state: State<'_, SharedEngine>, date: String) -> Result<Value, String> {
     let mut guard = state.lock().map_err(|_| "锁繁忙".to_string())?;
-    if guard.cache.is_none() {
+    if guard.records.is_empty() {
         let _ = guard.perform_scan()?;
     }
     let cfg = guard.cfg.as_ref().ok_or("配置未加载")?;
@@ -429,7 +496,7 @@ fn cmd_get_day(state: State<'_, SharedEngine>, date: String) -> Result<Value, St
 }
 
 #[tauri::command]
-fn cmd_save_note(app: AppHandle, state: State<'_, SharedEngine>, date: String, note: String) -> Result<Value, String> {
+async fn cmd_save_note(app: AppHandle, state: State<'_, SharedEngine>, date: String, note: String) -> Result<Value, String> {
     {
         let guard = state.lock().map_err(|_| "锁繁忙".to_string())?;
         let mut notes = guard.read_notes();
@@ -447,10 +514,10 @@ fn cmd_save_note(app: AppHandle, state: State<'_, SharedEngine>, date: String, n
 }
 
 #[tauri::command]
-fn cmd_session_analysis(state: State<'_, SharedEngine>, id: String) -> Result<Value, String> {
+async fn cmd_session_analysis(state: State<'_, SharedEngine>, id: String) -> Result<Value, String> {
     let ledger_path = {
         let mut guard = state.lock().map_err(|_| "锁繁忙".to_string())?;
-        if guard.cache.is_none() {
+        if !guard.ledger_path.exists() {
             let _ = guard.perform_scan()?;
         }
         guard.ledger_path.clone()
@@ -459,7 +526,7 @@ fn cmd_session_analysis(state: State<'_, SharedEngine>, id: String) -> Result<Va
 }
 
 #[tauri::command]
-fn cmd_simulate_what_if(
+async fn cmd_simulate_what_if(
     state: State<'_, SharedEngine>,
     window_days: i64,
     source_model_filter: String,
@@ -468,7 +535,7 @@ fn cmd_simulate_what_if(
 ) -> Result<Value, String> {
     let (ledger_path, cfg) = {
         let mut guard = state.lock().map_err(|_| "锁繁忙".to_string())?;
-        if guard.cache.is_none() {
+        if guard.cfg.is_none() || !guard.ledger_path.exists() {
             let _ = guard.perform_scan()?;
         }
         (
@@ -487,11 +554,11 @@ fn cmd_simulate_what_if(
 }
 
 #[tauri::command]
-fn cmd_get_config(app: AppHandle, state: State<'_, SharedEngine>) -> Result<Value, String> {
+async fn cmd_get_config(app: AppHandle, state: State<'_, SharedEngine>) -> Result<Value, String> {
     let (raw, secrets_path) = {
         let mut guard = state.lock().map_err(|_| "锁繁忙".to_string())?;
         if guard.cfg.is_none() {
-            let _ = guard.perform_scan();
+            guard.cfg = load_monitor_config(&guard.config_path, &guard.app_dir).ok();
         }
         let raw = guard
             .cfg
@@ -510,6 +577,8 @@ fn cmd_get_config(app: AppHandle, state: State<'_, SharedEngine>) -> Result<Valu
             "/v",
             "TokenMonitor",
         ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW);
         if let Ok(st) = cmd.status() {
             auto_start = st.success();
@@ -530,7 +599,7 @@ fn cmd_get_config(app: AppHandle, state: State<'_, SharedEngine>) -> Result<Valu
 }
 
 #[tauri::command]
-fn cmd_save_config(app: AppHandle, state: State<'_, SharedEngine>, patch: Value) -> Result<Value, String> {
+async fn cmd_save_config(app: AppHandle, state: State<'_, SharedEngine>, patch: Value) -> Result<Value, String> {
     {
         let guard = state.lock().map_err(|_| "锁繁忙".to_string())?;
         let mut current: Value = fs::read_to_string(&guard.config_path)
@@ -592,12 +661,14 @@ fn cmd_save_config(app: AppHandle, state: State<'_, SharedEngine>, patch: Value)
 }
 
 #[tauri::command]
-fn cmd_set_autostart(enabled: bool) -> Result<Value, String> {
+async fn cmd_set_autostart(enabled: bool) -> Result<Value, String> {
     #[cfg(target_os = "windows")]
     {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let mut cmd = Command::new("reg.exe");
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
         if enabled {
             cmd.args([
                 "add",
@@ -625,7 +696,7 @@ fn cmd_set_autostart(enabled: bool) -> Result<Value, String> {
 }
 
 #[tauri::command]
-fn cmd_add_provider(app: AppHandle, state: State<'_, SharedEngine>, payload: Value) -> Result<Value, String> {
+async fn cmd_add_provider(app: AppHandle, state: State<'_, SharedEngine>, payload: Value) -> Result<Value, String> {
     {
         let guard = state.lock().map_err(|_| "锁繁忙".to_string())?;
         let label = payload.get("label").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
@@ -697,7 +768,7 @@ fn cmd_add_provider(app: AppHandle, state: State<'_, SharedEngine>, payload: Val
 }
 
 #[tauri::command]
-fn cmd_delete_provider(app: AppHandle, state: State<'_, SharedEngine>, id: String) -> Result<Value, String> {
+async fn cmd_delete_provider(app: AppHandle, state: State<'_, SharedEngine>, id: String) -> Result<Value, String> {
     {
         let guard = state.lock().map_err(|_| "锁繁忙".to_string())?;
         let mut current: Value = fs::read_to_string(&guard.config_path)
@@ -717,7 +788,7 @@ fn cmd_delete_provider(app: AppHandle, state: State<'_, SharedEngine>, id: Strin
 }
 
 #[tauri::command]
-fn cmd_add_model(app: AppHandle, state: State<'_, SharedEngine>, payload: Value) -> Result<Value, String> {
+async fn cmd_add_model(app: AppHandle, state: State<'_, SharedEngine>, payload: Value) -> Result<Value, String> {
     {
         let guard = state.lock().map_err(|_| "锁繁忙".to_string())?;
         let gid = payload.get("groupId").and_then(|x| x.as_str()).unwrap_or("").trim();
@@ -756,7 +827,7 @@ fn cmd_add_model(app: AppHandle, state: State<'_, SharedEngine>, payload: Value)
 }
 
 #[tauri::command]
-fn cmd_save_source(app: AppHandle, state: State<'_, SharedEngine>, payload: Value) -> Result<Value, String> {
+async fn cmd_save_source(app: AppHandle, state: State<'_, SharedEngine>, payload: Value) -> Result<Value, String> {
     {
         let guard = state.lock().map_err(|_| "锁繁忙".to_string())?;
         let mut current: Value = fs::read_to_string(&guard.config_path)
@@ -808,7 +879,7 @@ fn cmd_save_source(app: AppHandle, state: State<'_, SharedEngine>, payload: Valu
 }
 
 #[tauri::command]
-fn cmd_delete_source(app: AppHandle, state: State<'_, SharedEngine>, id: String) -> Result<Value, String> {
+async fn cmd_delete_source(app: AppHandle, state: State<'_, SharedEngine>, id: String) -> Result<Value, String> {
     {
         let guard = state.lock().map_err(|_| "锁繁忙".to_string())?;
         let mut current: Value = fs::read_to_string(&guard.config_path)
@@ -825,7 +896,7 @@ fn cmd_delete_source(app: AppHandle, state: State<'_, SharedEngine>, id: String)
 }
 
 #[tauri::command]
-fn cmd_set_balance_key(
+async fn cmd_set_balance_key(
     app: AppHandle,
     state: State<'_, SharedEngine>,
     group_id: String,
@@ -870,7 +941,7 @@ fn cmd_set_balance_key(
 }
 
 #[tauri::command]
-fn cmd_refresh_balances(
+async fn cmd_refresh_balances(
     app: AppHandle,
     state: State<'_, SharedEngine>,
     group_id: Option<String>,
@@ -896,13 +967,16 @@ fn cmd_refresh_balances(
 }
 
 #[tauri::command]
-fn cmd_export_data(
+async fn cmd_export_data(
     state: State<'_, SharedEngine>,
+    fast: State<'_, FastCache>,
     format: String,
     dimension: Option<String>,
     redact: Option<bool>,
 ) -> Result<Value, String> {
-    let snap = {
+    let snap = if let Some(cached) = fast.0.lock().ok().and_then(|g| g.clone()) {
+        cached
+    } else {
         let mut guard = state.lock().map_err(|_| "锁繁忙".to_string())?;
         guard.get_or_scan(false)?
     };
@@ -1011,12 +1085,105 @@ fn spawn_live_watcher(app: AppHandle, engine: SharedEngine) {
     });
 }
 
+#[cfg(target_os = "windows")]
+enum InstanceRole {
+    /// We are the primary instance; holds `(mutex_handle, show_event_handle)` as `usize`.
+    Primary(usize, usize),
+    /// Another instance is already running and has been signaled to bring its window to the front.
+    SecondarySignaled,
+}
+
+#[cfg(target_os = "windows")]
+fn acquire_single_instance_or_wakeup() -> InstanceRole {
+    use std::ptr::null;
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, SetEvent};
+
+    let wide_event: Vec<u16> = "Local\\TokenMonitor_ShowMain_v3\0".encode_utf16().collect();
+    let wide_mutex: Vec<u16> = "Local\\TokenMonitor_SingleInstance_v3\0".encode_utf16().collect();
+
+    unsafe {
+        let ev = CreateEventW(null(), 0, 0, wide_event.as_ptr());
+        let mtx = CreateMutexW(null(), 0, wide_mutex.as_ptr());
+        if !mtx.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
+            if !ev.is_null() {
+                let _ = SetEvent(ev);
+            }
+            return InstanceRole::SecondarySignaled;
+        }
+        InstanceRole::Primary(mtx as usize, ev as usize)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn wait_for_webview2_lock_release() {
+    let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else {
+        return;
+    };
+    let lockfile = local_app_data
+        .join("com.local.token-monitor")
+        .join("EBWebView")
+        .join("lockfile");
+    if !lockfile.exists() {
+        return;
+    }
+    for _ in 0..15 {
+        if fs::OpenOptions::new().write(true).open(&lockfile).is_ok() || !lockfile.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_wakeup_listener(app: AppHandle, show_event_usize: usize) {
+    use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+
+    if show_event_usize == 0 {
+        return;
+    }
+    std::thread::spawn(move || {
+        let ev = show_event_usize as HANDLE;
+        loop {
+            let res = unsafe { WaitForSingleObject(ev, INFINITE) };
+            if res == WAIT_OBJECT_0 {
+                show_main_window(&app, None);
+            } else {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+    });
+}
+
 fn main() {
+    #[cfg(target_os = "windows")]
+    let (_single_mutex, wakeup_event) = match acquire_single_instance_or_wakeup() {
+        InstanceRole::SecondarySignaled => return,
+        InstanceRole::Primary(m, e) => {
+            wait_for_webview2_lock_release();
+            (m, e)
+        }
+    };
+
     let app_root = resolve_app_root();
-    let engine: SharedEngine = Arc::new(Mutex::new(EngineCore::new(app_root)));
+    let crash_log = app_root.join("data").join("crash.log");
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = format!("[{}] PANIC: {}\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), info);
+        let _ = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&crash_log)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, msg.as_bytes()));
+    }));
+
+    let core = EngineCore::new(app_root);
+    let fast_cache = FastCache(core.fast_cache.clone());
+    let engine: SharedEngine = Arc::new(Mutex::new(core));
 
     tauri::Builder::default()
         .manage(engine.clone())
+        .manage(fast_cache)
         .invoke_handler(tauri::generate_handler![
             cmd_get_data,
             cmd_get_day,
@@ -1055,7 +1222,11 @@ fn main() {
                         set_hud_visible(app, None);
                     }
                     "refresh" => {
-                        let _ = scan_and_emit(app, &eng_for_menu, true);
+                        let app_c = app.clone();
+                        let eng_c = eng_for_menu.clone();
+                        std::thread::spawn(move || {
+                            let _ = scan_and_emit(&app_c, &eng_c, true);
+                        });
                     }
                     "quit" => {
                         app.exit(0);
@@ -1079,6 +1250,10 @@ fn main() {
             }
             tray_builder.build(app)?;
 
+            #[cfg(target_os = "windows")]
+            spawn_wakeup_listener(app.handle().clone(), wakeup_event);
+
+            show_main_window(&app.handle(), None);
             spawn_live_watcher(app.handle().clone(), engine.clone());
             Ok(())
         })
