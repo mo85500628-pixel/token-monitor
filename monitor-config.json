@@ -40,13 +40,15 @@
   "sources": [
     { "id": "kimi-code", "tool": "Kimi Code", "root": "{home}\\.kimi-code\\sessions", "filter": "wire.jsonl", "parser": "kimi-code", "enabled": true, "useProjectIndex": true },
     { "id": "claude-code", "tool": "Claude Code", "root": "{home}\\.claude\\projects", "filter": "*.jsonl", "parser": "claude-jsonl", "enabled": true, "optional": true, "useProjectIndex": false },
-    { "id": "codex", "tool": "Codex", "root": "{home}\\.codex\\sessions", "filter": "*.jsonl", "parser": "codex-jsonl", "enabled": true, "optional": true, "useProjectIndex": false }
+    { "id": "codex", "tool": "Codex", "root": "{home}\\.codex\\sessions", "filter": "*.jsonl", "parser": "codex-jsonl", "enabled": true, "optional": true, "useProjectIndex": false },
+    { "id": "antigravity", "tool": "Antigravity", "root": "{home}\\.gemini\\antigravity\\brain", "filter": "transcript.jsonl", "parser": "antigravity-jsonl", "enabled": true, "optional": true, "useProjectIndex": false }
   ],
   "primaryGroupId": "kimi",
   "providerPlugins": [
     { "id": "kimi", "label": "Kimi", "enabled": true, "groupIds": ["kimi"], "sourceIds": ["kimi-code"], "billingMode": "subscription", "cachePolicy": "track", "pricingVersion": "2026-10-31" },
     { "id": "gpt", "label": "GPT（devasil）", "enabled": true, "groupIds": ["gpt"], "sourceIds": ["kimi-code", "codex"], "billingMode": "payg", "cachePolicy": "track", "pricingVersion": "2026-10-31" },
-    { "id": "deepseek", "label": "DeepSeek", "enabled": true, "groupIds": ["deepseek"], "sourceIds": ["kimi-code"], "billingMode": "payg", "cachePolicy": "exclude", "pricingVersion": "2026-10-31" }
+    { "id": "deepseek", "label": "DeepSeek", "enabled": true, "groupIds": ["deepseek"], "sourceIds": ["kimi-code"], "billingMode": "payg", "cachePolicy": "exclude", "pricingVersion": "2026-10-31" },
+    { "id": "antigravity", "label": "Antigravity（Gemini）", "enabled": true, "groupIds": ["antigravity"], "sourceIds": ["antigravity"], "billingMode": "payg", "cachePolicy": "track", "pricingVersion": "2026-10-31" }
   ],
   "groups": [
     {
@@ -197,6 +199,52 @@
           "output": 0.6,
           "cacheRead": 0.003,
           "cacheWrite": 0.15
+        }
+      }
+    },
+    {
+      "id": "antigravity",
+      "label": "Antigravity（Gemini）",
+      "plan": "Google Gemini API 按量费率估算（可在 monitor-config.json 调整）",
+      "match": [
+        "gemini-",
+        "antigravity/"
+      ],
+      "quotaMonthlyTokens": 0,
+      "quotaKind": "payg",
+      "trackCache": true,
+      "currency": "USD",
+      "pricing": {
+        "models": [
+          {
+            "match": "flash-lite",
+            "input": 0.10,
+            "output": 0.40,
+            "cacheRead": 0.025
+          },
+          {
+            "match": "flash",
+            "input": 0.30,
+            "output": 2.50,
+            "cacheRead": 0.075
+          },
+          {
+            "match": "gemini-4-neon",
+            "input": 1.25,
+            "output": 10.0,
+            "cacheRead": 0.3125
+          },
+          {
+            "match": "pro",
+            "input": 1.25,
+            "output": 10.0,
+            "cacheRead": 0.3125
+          }
+        ],
+        "default": {
+          "input": 1.25,
+          "output": 10.0,
+          "cacheRead": 0.3125
         }
       }
     }

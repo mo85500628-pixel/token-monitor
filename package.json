@@ -1,0 +1,17 @@
+{
+  "name": "token-monitor",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Local AI coding tool Token usage and cost monitor (Tauri v2 frameless desktop app)",
+  "scripts": {
+    "start": "node src/server.mjs --port 8640 --idle-exit 0",
+    "test:node": "node --test tests/node-scanner.cjs tests/node-server.cjs tests/node-desktop.cjs",
+    "stress": "node --test tests/node-stress.cjs",
+    "test": "node --test tests/node-scanner.cjs tests/node-server.cjs tests/node-desktop.cjs tests/node-stress.cjs",
+    "desktop:dev": "tauri dev",
+    "desktop:build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0"
+  }
+}
