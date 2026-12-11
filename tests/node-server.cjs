@@ -179,7 +179,51 @@ test('Node.js HTTP 服务全路由契约测试（含 Antigravity、SQLite 账本
     assert.equal(cfgPost.status, 200);
     assert.equal(JSON.parse(cfgPost.text).config.usdToCny, 7.25);
 
-    // 11. 404
+    // 11. Custom provider CRUD + custom generic-jsonl source end-to-end
+    const addProv = await invoke(app, {
+      method: 'POST',
+      url: '/api/providers',
+      headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1:8640' },
+      body: JSON.stringify({ label: 'OpenRouter', match: 'openrouter/, qwen-', currency: 'USD', quotaKind: 'payg', input: 0.5, output: 1.5, cacheRead: 0.05 }),
+    });
+    assert.equal(addProv.status, 200);
+    const provId = JSON.parse(addProv.text).group.id;
+
+    const addModel = await invoke(app, {
+      method: 'POST',
+      url: '/api/providers/models',
+      headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1:8640' },
+      body: JSON.stringify({ groupId: provId, match: 'qwen-3-coder', input: 0.3, output: 1.2, cacheRead: 0.03 }),
+    });
+    assert.equal(addModel.status, 200);
+
+    const customLogDir = path.join(home, '.custom-ai', 'logs');
+    fs.mkdirSync(customLogDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(customLogDir, 'my-session.jsonl'),
+      JSON.stringify({ timestamp: new Date().toISOString(), model: 'openrouter/qwen-3-coder', usage: { prompt_tokens: 10000, completion_tokens: 2000, cached_tokens: 5000 } }) + '\n'
+    );
+    const addSrc = await invoke(app, {
+      method: 'POST',
+      url: '/api/sources',
+      headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1:8640' },
+      body: JSON.stringify({ tool: 'MyCustomAI', root: '{home}\\.custom-ai\\logs', filter: '*.jsonl', parser: 'generic-jsonl' }),
+    });
+    assert.equal(addSrc.status, 200);
+    const srcId = JSON.parse(addSrc.text).source.id;
+
+    const afterCustom = JSON.parse((await invoke(app, { url: '/api/data' })).text);
+    assert.ok(afterCustom.byTool['MyCustomAI'], '通用 JSONL 数据源应被自动解析');
+    assert.equal(afterCustom.byTool['MyCustomAI'].totalTokens, 17000);
+    const orGroup = afterCustom.costByGroup.find(g => g.id === provId);
+    assert.ok(orGroup && orGroup.cny > 0, '自定义供应商应按配置单价完成计费');
+
+    const delSrc = await invoke(app, { method: 'DELETE', url: `/api/sources?id=${encodeURIComponent(srcId)}` });
+    assert.equal(delSrc.status, 200);
+    const delProv = await invoke(app, { method: 'DELETE', url: `/api/providers?id=${encodeURIComponent(provId)}` });
+    assert.equal(delProv.status, 200);
+
+    // 12. 404
     const notFound = await invoke(app, { url: '/api/does-not-exist' });
     assert.equal(notFound.status, 404);
   } finally {

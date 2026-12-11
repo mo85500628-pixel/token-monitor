@@ -809,6 +809,23 @@
     outline: none;
   }
   .price-cell-input:focus { border-color: var(--accent); }
+  .form-field { display: flex; flex-direction: column; gap: 6px; }
+  .form-field label { font-size: 12px; font-weight: 500; color: var(--fg-secondary); }
+  .form-field input, .form-field select {
+    height: 36px;
+    padding: 0 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg);
+    color: var(--fg);
+    font: 13px inherit;
+    outline: none;
+  }
+  .form-field input:focus, .form-field select:focus { border-color: var(--accent); }
+  .form-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .form-grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+  .btn.danger { color: var(--red); border-color: rgba(255, 69, 58, .25); }
+  .btn.danger:hover { background: rgba(255, 69, 58, .12); border-color: rgba(255, 69, 58, .45); }
 
   .empty {
     padding: 36px 16px;
@@ -1106,10 +1123,19 @@
         </div>
 
         <div class="section-head">
-          <h2>模型单价配置</h2>
-          <span>单位：对应币种 / 1M Tokens（修改后点右上角保存）</span>
+          <h2>供应商与模型单价</h2>
+          <div style="display:flex;align-items:center;gap:10px">
+            <span>单位：对应币种 / 1M Tokens</span>
+            <button class="btn" id="btnAddProvider">+ 添加供应商</button>
+          </div>
         </div>
         <div id="settingsPricingContainer" style="display:flex;flex-direction:column;gap:14px"></div>
+
+        <div class="section-head">
+          <h2>数据源接入（本地日志目录）</h2>
+          <button class="btn" id="btnAddSource">+ 接入新数据源</button>
+        </div>
+        <div class="card" id="settingsSourcesContainer"></div>
       </section>
     </main>
   </div>
@@ -1567,31 +1593,210 @@ async function loadSettings() {
     document.getElementById('setWarnRatio').value = d.config.runtime?.anomalyDetection?.warnRatio ?? 2.5;
 
     const container = document.getElementById('settingsPricingContainer');
-    const groupsWithModels = (d.config.groups || []).filter(g => Array.isArray(g.pricing?.models) && g.pricing.models.length > 0);
-    container.innerHTML = groupsWithModels.map(g => `
+    const primaryId = d.config.primaryGroupId;
+    container.innerHTML = (d.config.groups || []).map(g => {
+      const models = Array.isArray(g.pricing?.models) ? g.pricing.models : [];
+      const canDelete = g.id !== primaryId;
+      return `
       <div class="table-card">
         <table>
           <thead>
             <tr>
-              <th>${esc(g.label)} (${esc(g.currency || 'USD')})</th>
+              <th>
+                <span>${esc(g.label)} (${esc(g.currency || 'USD')})</span>
+                <span class="mono" style="margin-left:8px;font-weight:400;color:var(--fg-tertiary)">${esc((g.match || []).slice(0, 3).join(', '))}</span>
+              </th>
               <th>Input</th>
               <th>Output</th>
-              <th>Cache Read</th>
+              <th>
+                <div style="display:flex;align-items:center;justify-content:flex-end;gap:6px">
+                  <span>Cache Read</span>
+                  <button class="btn ghost" style="height:24px;padding:0 8px;font-size:11.5px" data-add-model="${esc(g.id)}" data-group-label="${esc(g.label)}">+ 模型</button>
+                  ${canDelete ? `<button class="btn ghost danger" style="height:24px;padding:0 8px;font-size:11.5px" data-del-provider="${esc(g.id)}" data-group-label="${esc(g.label)}">移除</button>` : ''}
+                </div>
+              </th>
             </tr>
           </thead>
           <tbody>
-            ${g.pricing.models.map(m => `
+            ${models.length ? models.map(m => `
               <tr>
                 <td class="mono">${esc(m.match)}</td>
                 <td><input type="number" step="0.0001" min="0" class="price-cell-input" data-group="${esc(g.id)}" data-match="${esc(m.match)}" data-field="input" value="${m.input ?? 0}"></td>
                 <td><input type="number" step="0.0001" min="0" class="price-cell-input" data-group="${esc(g.id)}" data-match="${esc(m.match)}" data-field="output" value="${m.output ?? 0}"></td>
                 <td><input type="number" step="0.0001" min="0" class="price-cell-input" data-group="${esc(g.id)}" data-match="${esc(m.match)}" data-field="cacheRead" value="${m.cacheRead ?? 0}"></td>
-              </tr>`).join('')}
+              </tr>`).join('') : `<tr><td colspan="4" style="text-align:center;color:var(--fg-tertiary);font-size:12px">使用峰谷或默认费率，可点击右上角「+ 模型」新增细化单价</td></tr>`}
           </tbody>
         </table>
-      </div>`).join('');
+      </div>`;
+    }).join('');
+
+    container.querySelectorAll('[data-add-model]').forEach(btn => {
+      btn.addEventListener('click', () => openAddModelDrawer(btn.dataset.addModel, btn.dataset.groupLabel));
+    });
+    container.querySelectorAll('[data-del-provider]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        if (!confirm(`确认移除供应商「${btn.dataset.groupLabel}」？已有日志不会被删除。`)) return;
+        const r = await fetch(`/api/providers?id=${encodeURIComponent(btn.dataset.delProvider)}`, { method: 'DELETE' });
+        if (r.ok) { await loadSettings(); loadData(false); }
+      });
+    });
+
+    // Render Sources
+    const srcEl = document.getElementById('settingsSourcesContainer');
+    const sources = d.config.sources || [];
+    srcEl.innerHTML = sources.map(s => `
+      <div class="setting-row">
+        <div class="setting-label" style="min-width:0">
+          <b>${esc(s.tool)} <span class="tag info" style="margin-left:6px">${esc(s.parser)}</span></b>
+          <span class="mono" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.root)} (${esc(s.filter)})</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;flex:none">
+          <label class="switch"><input type="checkbox" data-toggle-source="${esc(s.id)}" ${s.enabled !== false ? 'checked' : ''}><i></i></label>
+          ${s.optional ? `<button class="btn ghost danger" style="height:26px;padding:0 8px;font-size:11.5px" data-del-source="${esc(s.id)}">移除</button>` : ''}
+        </div>
+      </div>`).join('') || '<div class="empty">暂无已配置数据源</div>';
+
+    srcEl.querySelectorAll('[data-toggle-source]').forEach(inp => {
+      inp.addEventListener('change', async () => {
+        await fetch('/api/sources', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: inp.dataset.toggleSource, toggleOnly: true, enabled: inp.checked }),
+        });
+        loadData(false);
+      });
+    });
+    srcEl.querySelectorAll('[data-del-source]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        if (!confirm(`确认移除数据源「${btn.dataset.delSource}」？`)) return;
+        const r = await fetch(`/api/sources?id=${encodeURIComponent(btn.dataset.delSource)}`, { method: 'DELETE' });
+        if (r.ok) { await loadSettings(); loadData(false); }
+      });
+    });
   } catch (_) {}
 }
+
+function openAddProviderDrawer() {
+  openInspector('添加自定义供应商', `
+    <div class="form-field"><label>供应商名称</label><input id="npLabel" placeholder="例如：OpenRouter / 硅基流动 / 火山方舟"></div>
+    <div class="form-field"><label>模型匹配关键词（逗号分隔）</label><input id="npMatch" placeholder="例如：openrouter/, qwen-, doubao-"></div>
+    <div class="form-grid-2">
+      <div class="form-field"><label>计费币种</label><select id="npCurrency"><option value="USD">USD ($)</option><option value="CNY">CNY (¥)</option></select></div>
+      <div class="form-field"><label>计费模式</label><select id="npKind"><option value="payg">按量计费</option><option value="subscription">订阅月额度</option></select></div>
+    </div>
+    <div class="form-grid-3">
+      <div class="form-field"><label>Input / 1M</label><input id="npIn" type="number" step="0.01" value="1.0"></div>
+      <div class="form-field"><label>Output / 1M</label><input id="npOut" type="number" step="0.01" value="4.0"></div>
+      <div class="form-field"><label>Cache / 1M</label><input id="npCache" type="number" step="0.01" value="0.1"></div>
+    </div>
+    <div class="form-grid-2">
+      <div class="form-field"><label>月度额度（仅订阅填）</label><input id="npQuota" type="number" step="1000000" value="0"></div>
+      <div class="form-field"><label>月费 CNY（仅订阅填）</label><input id="npFee" type="number" step="1" value="0"></div>
+    </div>
+    <div id="npErr" style="color:var(--red);font-size:12px"></div>
+    <button class="btn primary" style="height:36px;justify-content:center" id="npSubmit">保存供应商并立即重算</button>
+  `);
+  document.getElementById('npSubmit')?.addEventListener('click', async () => {
+    const errEl = document.getElementById('npErr');
+    errEl.textContent = '';
+    const res = await fetch('/api/providers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        label: document.getElementById('npLabel').value,
+        match: document.getElementById('npMatch').value,
+        currency: document.getElementById('npCurrency').value,
+        quotaKind: document.getElementById('npKind').value,
+        input: Number(document.getElementById('npIn').value) || 0,
+        output: Number(document.getElementById('npOut').value) || 0,
+        cacheRead: Number(document.getElementById('npCache').value) || 0,
+        quotaMonthlyTokens: Number(document.getElementById('npQuota').value) || 0,
+        memberFeeCny: Number(document.getElementById('npFee').value) || 0,
+      }),
+    });
+    const d = await res.json();
+    if (!d.ok) { errEl.textContent = d.error || '添加失败'; return; }
+    closeInspector();
+    await loadSettings();
+    loadData(false);
+  });
+}
+
+function openAddModelDrawer(groupId, groupLabel) {
+  openInspector(`添加模型 · ${groupLabel}`, `
+    <div class="form-field"><label>模型匹配关键词</label><input id="nmMatch" placeholder="例如：claude-sonnet-4 / qwen3-coder"></div>
+    <div class="form-grid-3">
+      <div class="form-field"><label>Input / 1M</label><input id="nmIn" type="number" step="0.01" value="1.0"></div>
+      <div class="form-field"><label>Output / 1M</label><input id="nmOut" type="number" step="0.01" value="5.0"></div>
+      <div class="form-field"><label>Cache / 1M</label><input id="nmCache" type="number" step="0.01" value="0.1"></div>
+    </div>
+    <div id="nmErr" style="color:var(--red);font-size:12px"></div>
+    <button class="btn primary" style="height:36px;justify-content:center" id="nmSubmit">添加模型单价</button>
+  `);
+  document.getElementById('nmSubmit')?.addEventListener('click', async () => {
+    const errEl = document.getElementById('nmErr');
+    errEl.textContent = '';
+    const res = await fetch('/api/providers/models', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        groupId,
+        match: document.getElementById('nmMatch').value,
+        input: Number(document.getElementById('nmIn').value) || 0,
+        output: Number(document.getElementById('nmOut').value) || 0,
+        cacheRead: Number(document.getElementById('nmCache').value) || 0,
+      }),
+    });
+    const d = await res.json();
+    if (!d.ok) { errEl.textContent = d.error || '添加失败'; return; }
+    closeInspector();
+    await loadSettings();
+    loadData(false);
+  });
+}
+
+function openAddSourceDrawer() {
+  openInspector('接入新本地数据源', `
+    <div class="form-field"><label>工具名称</label><input id="nsTool" placeholder="例如：Cursor / Cline / 自建代理"></div>
+    <div class="form-field"><label>日志根目录路径（支持 {home}）</label><input id="nsRoot" placeholder="例如：{home}\\.my-ai-tool\\logs"></div>
+    <div class="form-grid-2">
+      <div class="form-field"><label>文件匹配</label><input id="nsFilter" value="*.jsonl"></div>
+      <div class="form-field"><label>日志解析格式</label>
+        <select id="nsParser">
+          <option value="generic-jsonl">通用 JSONL（自动识别 usage）</option>
+          <option value="claude-jsonl">Claude Code JSONL</option>
+          <option value="codex-jsonl">Codex JSONL</option>
+          <option value="antigravity-jsonl">Antigravity transcript</option>
+          <option value="kimi-code">Kimi Code wire.jsonl</option>
+        </select>
+      </div>
+    </div>
+    <div id="nsErr" style="color:var(--red);font-size:12px"></div>
+    <button class="btn primary" style="height:36px;justify-content:center" id="nsSubmit">接入并立即扫描</button>
+  `);
+  document.getElementById('nsSubmit')?.addEventListener('click', async () => {
+    const errEl = document.getElementById('nsErr');
+    errEl.textContent = '';
+    const res = await fetch('/api/sources', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tool: document.getElementById('nsTool').value,
+        root: document.getElementById('nsRoot').value,
+        filter: document.getElementById('nsFilter').value,
+        parser: document.getElementById('nsParser').value,
+      }),
+    });
+    const d = await res.json();
+    if (!d.ok) { errEl.textContent = d.error || '接入失败'; return; }
+    closeInspector();
+    await loadSettings();
+    loadData(false);
+  });
+}
+
+document.getElementById('btnAddProvider')?.addEventListener('click', openAddProviderDrawer);
+document.getElementById('btnAddSource')?.addEventListener('click', openAddSourceDrawer);
 
 document.getElementById('setAutoStart')?.addEventListener('change', async e => {
   const enabled = e.target.checked;

@@ -519,6 +519,164 @@ export function createMonitorApp(options = {}) {
       }
     }
 
+    if (pathname === '/api/providers') {
+      if (method === 'POST') {
+        try {
+          const rawBody = await readRequestBody(req, 16384);
+          const body = JSON.parse(rawBody);
+          const label = String(body.label || '').trim();
+          if (!label) throw new Error('供应商名称不能为空');
+          const rawId = String(body.id || label).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || `provider-${Date.now()}`;
+          const match = Array.isArray(body.match)
+            ? body.match.map(s => String(s).trim()).filter(Boolean)
+            : String(body.match || '').split(/[,，\n]/).map(s => s.trim()).filter(Boolean);
+          if (!match.length) throw new Error('至少需要填写一个模型匹配关键词（如 openrouter/）');
+
+          const current = readJsonOptional(configPath, {});
+          if (!Array.isArray(current.groups)) current.groups = [];
+          if (!Array.isArray(current.providerPlugins)) current.providerPlugins = [];
+          if (current.groups.some(g => g.id === rawId)) throw new Error(`供应商 ID "${rawId}" 已存在`);
+
+          const currency = String(body.currency || 'USD').toUpperCase() === 'CNY' ? 'CNY' : 'USD';
+          const quotaKind = body.quotaKind === 'subscription' ? 'subscription' : 'payg';
+          const quotaMonthlyTokens = quotaKind === 'subscription' ? Math.max(0, Math.trunc(Number(body.quotaMonthlyTokens) || 0)) : 0;
+          const memberFeeCny = quotaKind === 'subscription' ? Math.max(0, Number(body.memberFeeCny) || 0) : 0;
+          const defPrice = {
+            input: Math.max(0, Number(body.input) || 0),
+            output: Math.max(0, Number(body.output) || 0),
+            cacheRead: Math.max(0, Number(body.cacheRead) || 0),
+          };
+          const newGroup = {
+            id: rawId,
+            label,
+            plan: String(body.plan || (quotaKind === 'subscription' ? `${label} 订阅额度` : `${label} 按量计费`)),
+            match,
+            quotaMonthlyTokens,
+            quotaKind,
+            trackCache: body.trackCache !== false,
+            currency,
+            ...(memberFeeCny > 0 ? { memberFeeCny } : {}),
+            pricing: {
+              models: [{ match: match[0], ...defPrice }],
+              default: defPrice,
+            },
+          };
+          current.groups.push(newGroup);
+          if (!current.providerPlugins.some(p => p.id === rawId)) {
+            current.providerPlugins.push({
+              id: rawId,
+              label,
+              enabled: true,
+              groupIds: [rawId],
+              sourceIds: [],
+              billingMode: quotaKind,
+              cachePolicy: newGroup.trackCache ? 'track' : 'exclude',
+              pricingVersion: current.priceEffectiveFrom || '',
+            });
+          }
+          writeJsonAtomic(configPath, current);
+          performScan();
+          return sendJson(res, 200, { ok: true, group: newGroup, config: current }, corsHeaders);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message }, corsHeaders);
+        }
+      }
+      if (method === 'DELETE') {
+        const id = urlObj.searchParams.get('id') || '';
+        if (!id) return sendJson(res, 400, { ok: false, error: '缺少供应商 id' }, corsHeaders);
+        const current = readJsonOptional(configPath, {});
+        if (current.primaryGroupId === id) return sendJson(res, 400, { ok: false, error: '不能删除主订阅分组' }, corsHeaders);
+        const before = (current.groups || []).length;
+        current.groups = (current.groups || []).filter(g => g.id !== id);
+        current.providerPlugins = (current.providerPlugins || []).filter(p => p.id !== id);
+        if (current.groups.length === before) return sendJson(res, 404, { ok: false, error: '未找到该供应商' }, corsHeaders);
+        writeJsonAtomic(configPath, current);
+        performScan();
+        return sendJson(res, 200, { ok: true, removed: id }, corsHeaders);
+      }
+      return sendJson(res, 405, { ok: false, error: 'method not allowed' }, corsHeaders);
+    }
+
+    if (pathname === '/api/providers/models') {
+      if (method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, corsHeaders);
+      try {
+        const rawBody = await readRequestBody(req, 8192);
+        const body = JSON.parse(rawBody);
+        const groupId = String(body.groupId || '').trim();
+        const match = String(body.match || '').trim();
+        if (!groupId || !match) throw new Error('缺少供应商或模型匹配名');
+        const current = readJsonOptional(configPath, {});
+        const group = (current.groups || []).find(g => g.id === groupId);
+        if (!group) throw new Error('未找到目标供应商');
+        if (!group.pricing) group.pricing = { models: [], default: null };
+        if (!Array.isArray(group.pricing.models)) group.pricing.models = [];
+        const existing = group.pricing.models.find(m => m.match === match);
+        const entry = {
+          match,
+          input: Math.max(0, Number(body.input) || 0),
+          output: Math.max(0, Number(body.output) || 0),
+          cacheRead: Math.max(0, Number(body.cacheRead) || 0),
+        };
+        if (existing) Object.assign(existing, entry);
+        else group.pricing.models.push(entry);
+        writeJsonAtomic(configPath, current);
+        performScan();
+        return sendJson(res, 200, { ok: true, model: entry }, corsHeaders);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message }, corsHeaders);
+      }
+    }
+
+    if (pathname === '/api/sources') {
+      const allowedParsers = ['generic-jsonl', 'kimi-code', 'claude-jsonl', 'codex-jsonl', 'antigravity-jsonl'];
+      if (method === 'POST') {
+        try {
+          const rawBody = await readRequestBody(req, 8192);
+          const body = JSON.parse(rawBody);
+          const current = readJsonOptional(configPath, {});
+          if (!Array.isArray(current.sources)) current.sources = [];
+
+          // Toggle existing source enabled state
+          if (body.id && body.toggleOnly) {
+            const existing = current.sources.find(s => s.id === body.id);
+            if (!existing) throw new Error('未找到该数据源');
+            existing.enabled = Boolean(body.enabled);
+            writeJsonAtomic(configPath, current);
+            performScan();
+            return sendJson(res, 200, { ok: true, source: existing }, corsHeaders);
+          }
+
+          const tool = String(body.tool || '').trim();
+          const rootPath = String(body.root || '').trim();
+          const filter = String(body.filter || '*.jsonl').trim() || '*.jsonl';
+          const parser = allowedParsers.includes(body.parser) ? body.parser : 'generic-jsonl';
+          if (!tool || !rootPath) throw new Error('工具名称和日志目录路径不能为空');
+          const id = String(body.id || tool).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || `src-${Date.now()}`;
+          if (current.sources.some(s => s.id === id)) throw new Error(`数据源 ID "${id}" 已存在`);
+
+          const newSource = { id, tool, root: rootPath, filter, parser, enabled: true, optional: true, useProjectIndex: false };
+          current.sources.push(newSource);
+          writeJsonAtomic(configPath, current);
+          performScan();
+          return sendJson(res, 200, { ok: true, source: newSource }, corsHeaders);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message }, corsHeaders);
+        }
+      }
+      if (method === 'DELETE') {
+        const id = urlObj.searchParams.get('id') || '';
+        if (!id) return sendJson(res, 400, { ok: false, error: '缺少数据源 id' }, corsHeaders);
+        const current = readJsonOptional(configPath, {});
+        const before = (current.sources || []).length;
+        current.sources = (current.sources || []).filter(s => s.id !== id);
+        if (current.sources.length === before) return sendJson(res, 404, { ok: false, error: '未找到该数据源' }, corsHeaders);
+        writeJsonAtomic(configPath, current);
+        performScan();
+        return sendJson(res, 200, { ok: true, removed: id }, corsHeaders);
+      }
+      return sendJson(res, 405, { ok: false, error: 'method not allowed' }, corsHeaders);
+    }
+
     if (pathname === '/api/prepare') {
       const refresh = urlObj.searchParams.get('refresh') === '1';
       getApiData(refresh);

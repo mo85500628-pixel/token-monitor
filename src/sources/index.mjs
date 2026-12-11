@@ -5,12 +5,14 @@ import { readKimiFile } from './kimi.mjs';
 import { readClaudeUsageFile } from './claude.mjs';
 import { readCodexUsageFile } from './codex.mjs';
 import { readAntigravityUsageFile } from './antigravity.mjs';
+import { readGenericJsonlFile } from './generic.mjs';
 
 export const SOURCE_PARSERS = {
   'kimi-code': readKimiFile,
   'claude-jsonl': readClaudeUsageFile,
   'codex-jsonl': readCodexUsageFile,
   'antigravity-jsonl': readAntigravityUsageFile,
+  'generic-jsonl': readGenericJsonlFile,
 };
 
 function globToRegex(filter) {
@@ -132,7 +134,7 @@ export function scanAllSources(cfg, fileState = {}) {
         rebuiltFiles++;
         changedFiles.push(filePath);
         const localMeta = {};
-        const parsed = parserFn(filePath, stat, projects, localMeta);
+        const parsed = parserFn(filePath, stat, projects, localMeta, adapter.tool);
         Object.assign(sessionMeta, localMeta);
         fileState[filePath] = {
           parser: adapter.parser,
