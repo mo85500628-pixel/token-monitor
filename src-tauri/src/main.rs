@@ -30,6 +30,7 @@ use std::os::windows::process::CommandExt;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    window::Color,
     AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 
@@ -383,10 +384,11 @@ fn ensure_popover_window(app: &AppHandle) -> Option<WebviewWindow> {
         .inner_size(340.0, 448.0)
         .resizable(false)
         .decorations(false)
+        .background_color(Color(20, 22, 27, 255))
         .always_on_top(true)
         .skip_taskbar(true)
         .visible(false)
-        .focused(true)
+        .focused(false)
         .build()
         .ok()
 }
@@ -485,6 +487,11 @@ fn toggle_popover_at(app: &AppHandle, click_x: f64, click_y: f64) {
         ((cx - w / 2).max(12), (cy - h - 12).max(12))
     };
 
+    if let Some(ps) = app.try_state::<PopoverState>() {
+        if let Ok(mut g) = ps.suppress_blur_until.lock() {
+            *g = Some(Instant::now() + Duration::from_millis(260));
+        }
+    }
     let _ = pop.set_position(PhysicalPosition::new(x, y));
     let _ = pop.show();
     let _ = pop.set_focus();
@@ -1328,6 +1335,16 @@ fn main() {
 
             show_main_window(&app.handle(), None);
             spawn_live_watcher(app.handle().clone(), engine.clone());
+
+            // Pre-warm hidden tray-popover after main window settles so first click opens with zero white flash
+            let app_prewarm = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(1800));
+                let app_ui = app_prewarm.clone();
+                let _ = app_prewarm.run_on_main_thread(move || {
+                    let _ = ensure_popover_window(&app_ui);
+                });
+            });
             Ok(())
         })
         .on_window_event(|window, event| match event {
