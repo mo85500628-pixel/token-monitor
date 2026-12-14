@@ -1,5 +1,6 @@
 # Runtime data & logs
 data/
+monitor-config.json
 *.tmp
 
 # Test temp directories
