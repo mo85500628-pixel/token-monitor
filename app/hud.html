@@ -122,7 +122,21 @@ function render(d) {
 
   const alerts = d.finops?.contextAlerts || [];
   const lt = d.finops?.lastTurn;
-  if (alerts.length > 0) {
+  let budgetWarn = '';
+  try {
+    const br = JSON.parse(localStorage.getItem('tm-budget-rules') || '{}');
+    const pLimit = Number(br.projectBudgetCny || 0);
+    const sLimit = Number(br.sessionTokenLimit || 0);
+    const overProj = pLimit > 0 ? (d.projectInsights || []).find(p => (p.costCny || 0) >= pLimit) : null;
+    const maxSess = d.maxSessionTokens ?? Math.max(0, ...Object.values(d.bySession || {}).map(s => s.totalTokens || 0));
+    if (overProj) budgetWarn = `⚠️ ${overProj.name} 超预算 ¥${Number(overProj.costCny).toFixed(0)}`;
+    else if (sLimit > 0 && maxSess >= sLimit) budgetWarn = `⚠️ 会话已达 ${fmtTok(maxSess)} 预警线`;
+  } catch (_) {}
+
+  if (budgetWarn) {
+    cap.classList.add('warn');
+    document.getElementById('r2').textContent = budgetWarn;
+  } else if (alerts.length > 0) {
     const a = alerts[0];
     cap.classList.add('warn');
     document.getElementById('r2').textContent = `⚠️ ${fmtTok(a.contextTokens)} 缓存${a.cacheHitRate}% · 建议 /compact`;
@@ -139,7 +153,13 @@ function render(d) {
 
 document.getElementById('cap').addEventListener('mousedown', e => {
   if (e.target.closest('#btnHide')) return;
-  if (e.button === 0 && e.detail === 1 && win) { try { win.startDragging(); } catch (_) {} }
+  if (e.button === 0 && e.detail === 1) {
+    if (invoke) {
+      invoke('cmd_window_action', { action: 'start-dragging' }).catch(() => { try { win?.startDragging(); } catch (_) {} });
+    } else if (win) {
+      try { win.startDragging(); } catch (_) {}
+    }
+  }
 });
 document.getElementById('cap').addEventListener('dblclick', () => invoke && invoke('cmd_open_main_window', {}));
 document.getElementById('btnHide').addEventListener('click', e => {

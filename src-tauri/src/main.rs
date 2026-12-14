@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![recursion_limit = "256"]
 
 mod aggregator;
 mod balance;
@@ -205,6 +206,16 @@ impl EngineCore {
             &mut self.first_cost_map,
             &gen_at,
         );
+        if ledger_info.get("ok").and_then(|x| x.as_bool()) == Some(false) {
+            let err_msg = ledger_info.get("error").and_then(|x| x.as_str()).unwrap_or("unknown");
+            let log_path = self.app_dir.join("data").join("monitor.log");
+            let line = format!("[{}] LEDGER_ERR: {}\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), err_msg);
+            let _ = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log_path)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+        }
 
         let elapsed_ms = (t0.elapsed().as_secs_f64() * 10000.0).round() / 10.0;
         self.last_scan_ms = elapsed_ms;
@@ -377,6 +388,24 @@ fn show_main_window(app: &AppHandle, tab: Option<&str>) {
     }
 }
 
+struct UiStateStore {
+    path: PathBuf,
+    lock: Mutex<()>,
+    pending_hud_pos: Mutex<Option<(i32, i32)>>,
+    flush_scheduled: Mutex<bool>,
+}
+
+impl UiStateStore {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            lock: Mutex::new(()),
+            pending_hud_pos: Mutex::new(None),
+            flush_scheduled: Mutex::new(false),
+        }
+    }
+}
+
 fn load_ui_state_file(path: &Path) -> Value {
     fs::read_to_string(path)
         .ok()
@@ -386,24 +415,58 @@ fn load_ui_state_file(path: &Path) -> Value {
 }
 
 fn patch_ui_state(app: &AppHandle, patch: Value) {
-    let Some(engine) = app.try_state::<SharedEngine>() else { return };
-    let Ok(guard) = engine.lock() else { return };
-    let mut cur = load_ui_state_file(&guard.ui_state_path);
+    let Some(store) = app.try_state::<UiStateStore>() else { return };
+    let Ok(_guard) = store.lock.lock() else { return };
+    let mut cur = load_ui_state_file(&store.path);
     if let (Some(dst), Some(src)) = (cur.as_object_mut(), patch.as_object()) {
         for (k, v) in src {
             dst.insert(k.clone(), v.clone());
         }
     }
-    let _ = write_json_atomic(&guard.ui_state_path, &cur);
+    let _ = write_json_atomic(&store.path, &cur);
 }
 
 fn read_ui_state(app: &AppHandle) -> Value {
-    if let Some(engine) = app.try_state::<SharedEngine>() {
-        if let Ok(guard) = engine.lock() {
-            return load_ui_state_file(&guard.ui_state_path);
+    if let Some(store) = app.try_state::<UiStateStore>() {
+        if let Ok(_guard) = store.lock.lock() {
+            return load_ui_state_file(&store.path);
         }
     }
     json!({ "appearance": "dark", "hudVisible": false })
+}
+
+fn schedule_hud_pos_save(app: &AppHandle, x: i32, y: i32) {
+    let Some(store) = app.try_state::<UiStateStore>() else { return };
+    if let Ok(mut pos) = store.pending_hud_pos.lock() {
+        *pos = Some((x, y));
+    }
+    let should_spawn = store
+        .flush_scheduled
+        .lock()
+        .map(|mut flag| {
+            if *flag {
+                false
+            } else {
+                *flag = true;
+                true
+            }
+        })
+        .unwrap_or(false);
+    if should_spawn {
+        let app_c = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(350));
+            if let Some(st) = app_c.try_state::<UiStateStore>() {
+                if let Ok(mut flag) = st.flush_scheduled.lock() {
+                    *flag = false;
+                }
+                let latest = st.pending_hud_pos.lock().ok().and_then(|mut g| g.take());
+                if let Some((lx, ly)) = latest {
+                    patch_ui_state(&app_c, json!({ "hudPos": { "x": lx, "y": ly } }));
+                }
+            }
+        });
+    }
 }
 
 fn ensure_popover_window(app: &AppHandle) -> Option<WebviewWindow> {
@@ -626,6 +689,14 @@ async fn cmd_get_data(
 }
 
 #[tauri::command]
+async fn cmd_rebuild_index(app: AppHandle, state: State<'_, SharedEngine>) -> Result<Value, String> {
+    if let Ok(mut guard) = state.lock() {
+        guard.file_state.clear();
+    }
+    scan_and_emit(&app, state.inner(), true)
+}
+
+#[tauri::command]
 async fn cmd_get_day(state: State<'_, SharedEngine>, date: String) -> Result<Value, String> {
     let mut guard = state.lock().map_err(|_| "锁繁忙".to_string())?;
     if guard.records.is_empty() {
@@ -634,7 +705,7 @@ async fn cmd_get_day(state: State<'_, SharedEngine>, date: String) -> Result<Val
     let cfg = guard.cfg.as_ref().ok_or("配置未加载")?;
     let notes = guard.read_notes();
     let note = notes.get(&date).map(|s| s.as_str()).unwrap_or("");
-    Ok(build_day_detail(cfg, &guard.records, &date, note))
+    Ok(build_day_detail(cfg, &guard.records, &date, note, &guard.first_cost_map))
 }
 
 #[tauri::command]
@@ -657,14 +728,17 @@ async fn cmd_save_note(app: AppHandle, state: State<'_, SharedEngine>, date: Str
 
 #[tauri::command]
 async fn cmd_session_analysis(state: State<'_, SharedEngine>, id: String) -> Result<Value, String> {
-    let ledger_path = {
+    let (ledger_path, cfg) = {
         let mut guard = state.lock().map_err(|_| "锁繁忙".to_string())?;
-        if !guard.ledger_path.exists() {
+        if !guard.ledger_path.exists() || guard.cfg.is_none() {
             let _ = guard.perform_scan()?;
         }
-        guard.ledger_path.clone()
+        (
+            guard.ledger_path.clone(),
+            guard.cfg.clone().ok_or("配置未加载")?,
+        )
     };
-    Ok(analyze_session(&ledger_path, &id))
+    Ok(analyze_session(&ledger_path, &cfg, &id))
 }
 
 #[tauri::command]
@@ -975,10 +1049,107 @@ async fn cmd_add_model(app: AppHandle, state: State<'_, SharedEngine>, payload: 
         } else {
             models.push(entry);
         }
+        if !g["match"].is_array() {
+            g["match"] = json!([]);
+        }
+        let mkey_low = mkey.to_lowercase();
+        let match_arr = g["match"].as_array_mut().unwrap();
+        let already_matched = match_arr.iter().any(|p| {
+            p.as_str()
+                .map(|s| !s.is_empty() && mkey_low.contains(&s.to_lowercase()))
+                .unwrap_or(false)
+        });
+        if !already_matched {
+            match_arr.push(json!(mkey));
+        }
         write_json_atomic(&guard.config_path, &current)?;
     }
     let _ = scan_and_emit(&app, state.inner(), true)?;
     Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
+async fn cmd_merge_default_catalog(app: AppHandle, state: State<'_, SharedEngine>) -> Result<Value, String> {
+    let mut added_groups = 0usize;
+    let mut added_models = 0usize;
+    let mut added_sources = 0usize;
+    {
+        let guard = state.lock().map_err(|_| "锁繁忙".to_string())?;
+        let mut current: Value = fs::read_to_string(&guard.config_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok())
+            .unwrap_or_else(config::default_config_json);
+        let def = config::default_config_json();
+
+        if !current["groups"].is_array() {
+            current["groups"] = json!([]);
+        }
+        if let (Some(cur_groups), Some(def_groups)) = (current["groups"].as_array_mut(), def["groups"].as_array()) {
+            for dg in def_groups {
+                let Some(dg_id) = dg.get("id").and_then(|x| x.as_str()) else { continue };
+                if let Some(cg) = cur_groups.iter_mut().find(|g| g.get("id").and_then(|x| x.as_str()) == Some(dg_id)) {
+                    if let Some(def_pats) = dg.get("match").and_then(|x| x.as_array()) {
+                        if !cg["match"].is_array() {
+                            cg["match"] = json!([]);
+                        }
+                        let cur_pats = cg["match"].as_array_mut().unwrap();
+                        for p in def_pats {
+                            if let Some(ps) = p.as_str() {
+                                if !cur_pats.iter().any(|x| x.as_str() == Some(ps)) {
+                                    cur_pats.push(json!(ps));
+                                }
+                            }
+                        }
+                    }
+                    if let Some(def_models) = dg.pointer("/pricing/models").and_then(|x| x.as_array()) {
+                        if !cg["pricing"]["models"].is_array() {
+                            cg["pricing"]["models"] = json!([]);
+                        }
+                        let cur_models = cg["pricing"]["models"].as_array_mut().unwrap();
+                        for dm in def_models {
+                            let Some(mk) = dm.get("match").and_then(|x| x.as_str()) else { continue };
+                            if !cur_models.iter().any(|x| x.get("match").and_then(|s| s.as_str()) == Some(mk)) {
+                                cur_models.push(dm.clone());
+                                added_models += 1;
+                            }
+                        }
+                    }
+                    if cg.pointer("/pricing/default").map(|v| v.is_null()).unwrap_or(true) {
+                        if let Some(def_rate) = dg.pointer("/pricing/default") {
+                            if !def_rate.is_null() {
+                                cg["pricing"]["default"] = def_rate.clone();
+                            }
+                        }
+                    }
+                } else {
+                    cur_groups.push(dg.clone());
+                    added_groups += 1;
+                }
+            }
+        }
+
+        if !current["sources"].is_array() {
+            current["sources"] = json!([]);
+        }
+        if let (Some(cur_sources), Some(def_sources)) = (current["sources"].as_array_mut(), def["sources"].as_array()) {
+            for ds in def_sources {
+                let Some(ds_id) = ds.get("id").and_then(|x| x.as_str()) else { continue };
+                if !cur_sources.iter().any(|s| s.get("id").and_then(|x| x.as_str()) == Some(ds_id)) {
+                    cur_sources.push(ds.clone());
+                    added_sources += 1;
+                }
+            }
+        }
+
+        write_json_atomic(&guard.config_path, &current)?;
+    }
+    let _ = scan_and_emit(&app, state.inner(), true)?;
+    Ok(json!({
+        "ok": true,
+        "addedGroups": added_groups,
+        "addedModels": added_models,
+        "addedSources": added_sources
+    }))
 }
 
 #[tauri::command]
@@ -1158,13 +1329,108 @@ async fn cmd_export_data(
 }
 
 #[tauri::command]
-fn cmd_toggle_hud(app: AppHandle, visible: Option<bool>) -> Result<Value, String> {
+async fn cmd_export_pricing(state: State<'_, SharedEngine>) -> Result<Value, String> {
+    let guard = state.lock().map_err(|_| "锁繁忙".to_string())?;
+    let current: Value = fs::read_to_string(&guard.config_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok())
+        .unwrap_or_else(config::default_config_json);
+    let payload = json!({
+        "schema": "token-monitor-pricing-v1",
+        "exportedAt": chrono::Local::now().to_rfc3339(),
+        "usdToCny": current.get("usdToCny").and_then(|x| x.as_f64()).unwrap_or(7.1),
+        "groups": current.get("groups").cloned().unwrap_or_else(|| json!([]))
+    });
+    let content = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into());
+    Ok(json!({
+        "ok": true,
+        "filename": "token-monitor-pricing.json",
+        "mime": "application/json;charset=utf-8",
+        "content": content
+    }))
+}
+
+#[tauri::command]
+async fn cmd_import_pricing(app: AppHandle, state: State<'_, SharedEngine>, json_text: String) -> Result<Value, String> {
+    let parsed: Value = serde_json::from_str(json_text.trim_start_matches('\u{feff}'))
+        .map_err(|e| format!("JSON 解析失败: {e}"))?;
+    let imported_groups = parsed
+        .get("groups")
+        .and_then(|x| x.as_array())
+        .ok_or("缺少 groups 数组字段")?;
+    let mut updated_count = 0usize;
+    let mut added_count = 0usize;
+    {
+        let guard = state.lock().map_err(|_| "锁繁忙".to_string())?;
+        let mut current: Value = fs::read_to_string(&guard.config_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok())
+            .unwrap_or_else(config::default_config_json);
+        if let Some(rate) = parsed.get("usdToCny").and_then(|x| x.as_f64()) {
+            if rate > 0.0 && rate < 100.0 {
+                current["usdToCny"] = json!(rate);
+            }
+        }
+        if !current["groups"].is_array() {
+            current["groups"] = json!([]);
+        }
+        let cur_groups = current["groups"].as_array_mut().unwrap();
+        for ig in imported_groups {
+            let Some(ig_id) = ig.get("id").and_then(|x| x.as_str()) else { continue };
+            if let Some(cg) = cur_groups.iter_mut().find(|g| g.get("id").and_then(|x| x.as_str()) == Some(ig_id)) {
+                if let Some(m) = ig.get("match") {
+                    if m.is_array() { cg["match"] = m.clone(); }
+                }
+                if let Some(p) = ig.get("pricing") {
+                    if p.is_object() { cg["pricing"] = p.clone(); }
+                }
+                if let Some(c) = ig.get("currency") {
+                    if c.is_string() { cg["currency"] = c.clone(); }
+                }
+                updated_count += 1;
+            } else {
+                cur_groups.push(ig.clone());
+                added_count += 1;
+            }
+        }
+        write_json_atomic(&guard.config_path, &current)?;
+    }
+    let _ = scan_and_emit(&app, state.inner(), true)?;
+    Ok(json!({ "ok": true, "updated": updated_count, "added": added_count }))
+}
+
+#[tauri::command]
+async fn cmd_toggle_hud(app: AppHandle, visible: Option<bool>) -> Result<Value, String> {
     let now_vis = set_hud_visible(&app, visible);
     Ok(json!({ "ok": true, "visible": now_vis }))
 }
 
 #[tauri::command]
-fn cmd_open_main_window(app: AppHandle, tab: Option<String>) -> Result<Value, String> {
+async fn cmd_window_action(window: WebviewWindow, action: String) -> Result<Value, String> {
+    match action.as_str() {
+        "minimize" => {
+            window.minimize().map_err(|e| e.to_string())?;
+        }
+        "toggle-maximize" => {
+            if window.is_maximized().unwrap_or(false) {
+                window.unmaximize().map_err(|e| e.to_string())?;
+            } else {
+                window.maximize().map_err(|e| e.to_string())?;
+            }
+        }
+        "hide" => {
+            window.hide().map_err(|e| e.to_string())?;
+        }
+        "start-dragging" => {
+            window.start_dragging().map_err(|e| e.to_string())?;
+        }
+        _ => return Err(format!("unknown window action: {action}")),
+    }
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
+async fn cmd_open_main_window(app: AppHandle, tab: Option<String>) -> Result<Value, String> {
     if let Some(pop) = app.get_webview_window("tray-popover") {
         let _ = pop.hide();
     }
@@ -1370,14 +1636,17 @@ fn main() {
 
     let core = EngineCore::new(app_root);
     let fast_cache = FastCache(core.fast_cache.clone());
+    let ui_store = UiStateStore::new(core.ui_state_path.clone());
     let engine: SharedEngine = Arc::new(Mutex::new(core));
 
     tauri::Builder::default()
         .manage(engine.clone())
         .manage(fast_cache)
+        .manage(ui_store)
         .manage(PopoverState::new())
         .invoke_handler(tauri::generate_handler![
             cmd_get_data,
+            cmd_rebuild_index,
             cmd_get_day,
             cmd_save_note,
             cmd_session_analysis,
@@ -1388,12 +1657,16 @@ fn main() {
             cmd_add_provider,
             cmd_delete_provider,
             cmd_add_model,
+            cmd_merge_default_catalog,
             cmd_save_source,
             cmd_delete_source,
             cmd_set_balance_key,
             cmd_refresh_balances,
             cmd_export_data,
+            cmd_export_pricing,
+            cmd_import_pricing,
             cmd_toggle_hud,
+            cmd_window_action,
             cmd_open_main_window,
             cmd_set_appearance,
             cmd_pick_folder,
@@ -1441,6 +1714,9 @@ fn main() {
 
             if let Some(icon) = app.default_window_icon() {
                 tray_builder = tray_builder.icon(icon.clone());
+                if let Some(main_win) = app.get_webview_window("main") {
+                    let _ = main_win.set_icon(icon.clone());
+                }
             }
             tray_builder.build(app)?;
 
@@ -1457,6 +1733,7 @@ fn main() {
                 let app_ui = app_prewarm.clone();
                 let _ = app_prewarm.run_on_main_thread(move || {
                     let _ = ensure_popover_window(&app_ui);
+                    let _ = ensure_hud_window(&app_ui);
                     if read_ui_state(&app_ui).get("hudVisible").and_then(|x| x.as_bool()) == Some(true) {
                         set_hud_visible(&app_ui, Some(true));
                     }
@@ -1473,10 +1750,7 @@ fn main() {
             }
             WindowEvent::Moved(pos) => {
                 if window.label() == "mini-hud" && window.is_visible().unwrap_or(false) {
-                    patch_ui_state(
-                        window.app_handle(),
-                        json!({ "hudPos": { "x": pos.x, "y": pos.y } }),
-                    );
+                    schedule_hud_pos_save(window.app_handle(), pos.x, pos.y);
                 }
             }
             WindowEvent::Focused(false) => {
@@ -1604,6 +1878,422 @@ mod tests {
         assert!(sim.get("savedCny").and_then(|x| x.as_f64()).unwrap_or(0.0) > 0.0);
 
         println!("[Rust v3 Benchmark] 10,000 records cold+sqlite={}ms | warm={}ms | simSaved=¥{}", cold_ms, warm_ms, sim["savedCny"]);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_kimi_non_usage_event_not_flagged_invalid() {
+        let tmp = std::env::temp_dir().join(format!("tm-kimi-evt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let kimi_dir = tmp.join("home").join(".kimi-code").join("sessions").join("work").join("s1");
+        fs::create_dir_all(&kimi_dir).unwrap();
+
+        let mut cfg_val = config::default_config_json();
+        let home_str = tmp.join("home").to_string_lossy().to_string();
+        if let Some(arr) = cfg_val["sources"].as_array_mut() {
+            for s in arr {
+                if let Some(r) = s.get("root").and_then(|x| x.as_str()) {
+                    s["root"] = json!(r.replace("{home}", &home_str));
+                }
+            }
+        }
+        config::write_json_atomic(&tmp.join("monitor-config.json"), &cfg_val).unwrap();
+
+        let wire = concat!(
+            "{\"type\":\"context.append_loop_event\",\"payload\":{\"text\":\"contains \\\"type\\\":\\\"usage.record\\\" inside text\"}}\n",
+            "{\"type\":\"usage.record\",\"time\":1765600000000,\"model\":\"kimi-for-coding/k3\",\"usage\":{\"inputOther\":100,\"output\":20,\"inputCacheRead\":50,\"inputCacheCreation\":0}}\n",
+            "{\"type\":\"usage.record\",\"time\":1765600001000,\"model\":\"kimi-for-coding/k3\"}\n"
+        );
+        fs::write(kimi_dir.join("wire.jsonl"), wire).unwrap();
+
+        let mut core = EngineCore::new(tmp.clone());
+        let snap = core.perform_scan().expect("scan");
+        let kimi_diag = snap
+            .pointer("/diagnostics/sources")
+            .and_then(|x| x.as_array())
+            .and_then(|arr| arr.iter().find(|s| s.get("id").and_then(|v| v.as_str()) == Some("kimi-code")))
+            .expect("kimi-code diag");
+        assert_eq!(kimi_diag.get("records").and_then(|x| x.as_i64()), Some(1));
+        assert_eq!(kimi_diag.get("invalidRecords").and_then(|x| x.as_i64()), Some(1));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_incremental_offset_matches_full_scan() {
+        let tmp = std::env::temp_dir().join(format!("tm-inc-eq-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let kimi_dir = tmp.join("home").join(".kimi-code").join("sessions").join("work").join("s1");
+        let claude_dir = tmp.join("home").join(".claude").join("projects").join("proj-a");
+        fs::create_dir_all(&kimi_dir).unwrap();
+        fs::create_dir_all(&claude_dir).unwrap();
+
+        let mut cfg_val = config::default_config_json();
+        let home_str = tmp.join("home").to_string_lossy().to_string();
+        if let Some(arr) = cfg_val["sources"].as_array_mut() {
+            for s in arr {
+                if let Some(r) = s.get("root").and_then(|x| x.as_str()) {
+                    s["root"] = json!(r.replace("{home}", &home_str));
+                }
+            }
+        }
+        config::write_json_atomic(&tmp.join("monitor-config.json"), &cfg_val).unwrap();
+        let cfg = config::load_monitor_config(&tmp.join("monitor-config.json"), &tmp).unwrap();
+
+        let wire_part1 = "{\"type\":\"usage.record\",\"time\":1765600000000,\"model\":\"kimi-for-coding/k3\",\"usage\":{\"inputOther\":100,\"output\":20,\"inputCacheRead\":50,\"inputCacheCreation\":0}}\n{\"type\":\"usage.record\",\"time\":1765600001000";
+        let claude_part1 = "{\"timestamp\":\"2026-12-13T01:00:00Z\",\"message\":{\"model\":\"claude-sonnet-4\",\"usage\":{\"input_tokens\":200,\"output_tokens\":40,\"cache_read_input_tokens\":100,\"cache_creation_input_tokens\":0}}}\n{\"timestamp\":\"2026-12-13T01:00:01Z\",\"message\":{\"model\":\"<synthetic>\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n";
+        let wire_path = kimi_dir.join("wire.jsonl");
+        let claude_path = claude_dir.join("sess1.jsonl");
+        fs::write(&wire_path, wire_part1).unwrap();
+        fs::write(&claude_path, claude_part1).unwrap();
+
+        let mut inc_state = HashMap::new();
+        let out1 = sources::scan_all_sources(&cfg, &mut inc_state);
+        assert_eq!(out1.records.len(), 2);
+
+        // Append completion of partial line + a new full line
+        let wire_part2 = ",\"model\":\"kimi-for-coding/k3\",\"usage\":{\"inputOther\":300,\"output\":60,\"inputCacheRead\":0,\"inputCacheCreation\":0}}\n";
+        let claude_part2 = "{\"timestamp\":\"2026-12-13T01:01:00Z\",\"message\":{\"model\":\"claude-sonnet-4\",\"usage\":{\"input_tokens\":50,\"output_tokens\":10,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0}}}\n";
+        fs::write(&wire_path, format!("{wire_part1}{wire_part2}")).unwrap();
+        fs::write(&claude_path, format!("{claude_part1}{claude_part2}")).unwrap();
+
+        let inc_out = sources::scan_all_sources(&cfg, &mut inc_state);
+        let mut full_state = HashMap::new();
+        let full_out = sources::scan_all_sources(&cfg, &mut full_state);
+
+        assert_eq!(inc_out.records.len(), full_out.records.len());
+        assert_eq!(inc_out.records.len(), 4);
+        for (a, b) in inc_out.records.iter().zip(full_out.records.iter()) {
+            assert_eq!(a.event_id, b.event_id);
+            assert_eq!(a.model, b.model);
+            assert_eq!(a.input, b.input);
+            assert_eq!(a.output, b.output);
+            assert_eq!(a.cache_read, b.cache_read);
+        }
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_kimi_v2_projects_and_antigravity_filename_skip() {
+        let tmp = std::env::temp_dir().join(format!("tm-proj-v2-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let home = tmp.join("home");
+        let kimi_base = home.join(".kimi-code");
+        let kimi_sess = kimi_base.join("sessions").join("wd_my-code_d74768523933").join("session_001");
+        let ag_dir = home.join(".gemini").join("antigravity").join("brain").join("conv-1").join(".system_generated").join("logs");
+        fs::create_dir_all(&kimi_sess).unwrap();
+        fs::create_dir_all(&ag_dir).unwrap();
+
+        fs::write(
+            kimi_base.join("projects.json"),
+            r#"{"projects":{"wd_my-code_d74768523933":{"name":"my-code","root":"C:\\Users\\test\\Desktop\\my-code"}}}"#,
+        ).unwrap();
+        let map = sources::load_kimi_projects_from_test(&kimi_base.join("projects.json"));
+        assert_eq!(map.get("wd_my-code_d74768523933").map(|s| s.as_str()), Some("my-code"));
+
+        // Antigravity tool_calls referencing a .jpg file or generic `projects` folder under Desktop\my-code\ should NOT become a project name
+        let ag_line = format!(
+            "{{\"step_index\":1,\"created_at\":\"{}\",\"model\":\"gemini-4-neon-medium\",\"input_tokens\":500,\"output_tokens\":50,\"tool_calls\":[{{\"args\":{{\"Path\":\"C:\\\\Users\\\\u\\\\Desktop\\\\my-code\\\\projects\\\\demo.txt\"}}}}]}}\n",
+            chrono::Local::now().to_rfc3339()
+        );
+        fs::write(ag_dir.join("transcript.jsonl"), ag_line).unwrap();
+
+        let mut cfg_val = config::default_config_json();
+        let home_str = home.to_string_lossy().to_string();
+        if let Some(arr) = cfg_val["sources"].as_array_mut() {
+            for s in arr {
+                if let Some(r) = s.get("root").and_then(|x| x.as_str()) {
+                    s["root"] = json!(r.replace("{home}", &home_str));
+                }
+            }
+        }
+        config::write_json_atomic(&tmp.join("monitor-config.json"), &cfg_val).unwrap();
+        let mut core = EngineCore::new(tmp.clone());
+        let snap = core.perform_scan().expect("scan");
+        assert!(snap.pointer("/byProject/projects").is_none());
+        assert!(snap.pointer("/byProject/demo.txt").is_none());
+        assert!(snap.pointer("/byProject/my-code").is_some());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_same_size_in_place_rewrite_triggers_full_rescan() {
+        let tmp = std::env::temp_dir().join(format!("tm-samesize-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let claude_dir = tmp.join("home").join(".claude").join("projects").join("proj-s");
+        fs::create_dir_all(&claude_dir).unwrap();
+        let fpath = claude_dir.join("s1.jsonl");
+
+        let mut cfg_val = config::default_config_json();
+        let home_str = tmp.join("home").to_string_lossy().to_string();
+        if let Some(arr) = cfg_val["sources"].as_array_mut() {
+            for s in arr {
+                if let Some(r) = s.get("root").and_then(|x| x.as_str()) {
+                    s["root"] = json!(r.replace("{home}", &home_str));
+                }
+            }
+        }
+        config::write_json_atomic(&tmp.join("monitor-config.json"), &cfg_val).unwrap();
+        let cfg = config::load_monitor_config(&tmp.join("monitor-config.json"), &tmp).unwrap();
+
+        // Build >256-byte line so the first 256 bytes stay identical while the tail changes with the exact same byte length
+        let pad = "a".repeat(260);
+        let v1 = format!("{{\"note\":\"{pad}\",\"timestamp\":\"2026-12-13T01:00:00Z\",\"message\":{{\"model\":\"claude-sonnet-4\",\"usage\":{{\"input_tokens\":100,\"output_tokens\":10}}}}}}\n");
+        let v2 = format!("{{\"note\":\"{pad}\",\"timestamp\":\"2026-12-13T01:00:00Z\",\"message\":{{\"model\":\"claude-sonnet-4\",\"usage\":{{\"input_tokens\":777,\"output_tokens\":10}}}}}}\n");
+        assert_eq!(v1.len(), v2.len());
+        fs::write(&fpath, &v1).unwrap();
+        let mut st = HashMap::new();
+        let o1 = sources::scan_all_sources(&cfg, &mut st);
+        assert_eq!(o1.records[0].input, 100);
+
+        std::thread::sleep(Duration::from_millis(30));
+        fs::write(&fpath, &v2).unwrap();
+        let o2 = sources::scan_all_sources(&cfg, &mut st);
+        assert_eq!(o2.records.len(), 1);
+        assert_eq!(o2.records[0].input, 777);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_period_report_uses_preserve_first_cost() {
+        let tmp = std::env::temp_dir().join(format!("tm-firstcost-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let claude_dir = tmp.join("home").join(".claude").join("projects").join("proj-f");
+        fs::create_dir_all(&claude_dir).unwrap();
+        let now_iso = chrono::Local::now().to_rfc3339();
+        let line = format!(
+            "{{\"timestamp\":\"{now_iso}\",\"message\":{{\"model\":\"claude-sonnet-4\",\"usage\":{{\"input_tokens\":1000000,\"output_tokens\":0,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0}}}}}}\n"
+        );
+        fs::write(claude_dir.join("s1.jsonl"), line).unwrap();
+
+        let mut cfg_val = config::default_config_json();
+        let home_str = tmp.join("home").to_string_lossy().to_string();
+        if let Some(arr) = cfg_val["sources"].as_array_mut() {
+            for s in arr {
+                if let Some(r) = s.get("root").and_then(|x| x.as_str()) {
+                    s["root"] = json!(r.replace("{home}", &home_str));
+                }
+            }
+        }
+        config::write_json_atomic(&tmp.join("monitor-config.json"), &cfg_val).unwrap();
+        let mut core = EngineCore::new(tmp.clone());
+        let snap1 = core.perform_scan().expect("scan1");
+        let first_cost = snap1.get("estimatedCostCny").and_then(|x| x.as_f64()).unwrap();
+        assert_eq!(snap1.pointer("/periodReports/7d/costCny").and_then(|x| x.as_f64()), Some(first_cost));
+
+        // Double sonnet rate in config while pricingHistoryMode == preserve-first
+        if let Some(groups) = cfg_val["groups"].as_array_mut() {
+            if let Some(anth) = groups.iter_mut().find(|g| g.get("id").and_then(|x| x.as_str()) == Some("anthropic")) {
+                if let Some(models) = anth["pricing"]["models"].as_array_mut() {
+                    for m in models {
+                        if m.get("match").and_then(|x| x.as_str()) == Some("sonnet") {
+                            m["input"] = json!(6.0);
+                        }
+                    }
+                }
+            }
+        }
+        config::write_json_atomic(&tmp.join("monitor-config.json"), &cfg_val).unwrap();
+        core.file_state.clear();
+        let snap2 = core.perform_scan().expect("scan2");
+        assert_eq!(snap2.get("estimatedCostCny").and_then(|x| x.as_f64()), Some(first_cost));
+        assert_eq!(snap2.pointer("/periodReports/7d/costCny").and_then(|x| x.as_f64()), Some(first_cost));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_codex_timestamp_project_and_cache_drop_and_redacted_export() {
+        let tmp = std::env::temp_dir().join(format!("tm-codex-redact-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let codex_dir = tmp.join("home").join(".codex").join("sessions");
+        let kimi_dir = tmp.join("home").join(".kimi-code").join("sessions").join("wd_secret-proj_abc123").join("sess-cold");
+        fs::create_dir_all(&codex_dir).unwrap();
+        fs::create_dir_all(&kimi_dir).unwrap();
+
+        let codex_log = concat!(
+            "{\"timestamp\":\"2026-12-01T11:44:01Z\",\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-5-codex\",\"cwd\":\"C:\\\\Users\\\\u\\\\Desktop\\\\my-code\\\\cool-app\"}}\n",
+            "{\"timestamp\":\"2026-12-01T11:45:10Z\",\"type\":\"event_msg\",\"payload\":{\"info\":{\"total_token_usage\":{\"input_tokens\":1000,\"output_tokens\":200,\"cached_input_tokens\":400}}}}\n"
+        );
+        fs::write(codex_dir.join("rollout-2026-12-01.jsonl"), codex_log).unwrap();
+
+        // DeepSeek (trackCache=false) large uncached request + Claude cold-start large request should NOT trigger cache-drop
+        let kimi_log = concat!(
+            "{\"type\":\"usage.record\",\"time\":1765600000000,\"model\":\"myapi/cn:deepseek-v4.1-flash\",\"usage\":{\"inputOther\":150000,\"output\":500,\"inputCacheRead\":0,\"inputCacheCreation\":0}}\n",
+            "{\"type\":\"usage.record\",\"time\":1765600005000,\"model\":\"claude-sonnet-4\",\"usage\":{\"inputOther\":120000,\"output\":500,\"inputCacheRead\":0,\"inputCacheCreation\":0}}\n"
+        );
+        fs::write(kimi_dir.join("wire.jsonl"), kimi_log).unwrap();
+
+        let mut cfg_val = config::default_config_json();
+        let home_str = tmp.join("home").to_string_lossy().to_string();
+        if let Some(arr) = cfg_val["sources"].as_array_mut() {
+            for s in arr {
+                if let Some(r) = s.get("root").and_then(|x| x.as_str()) {
+                    s["root"] = json!(r.replace("{home}", &home_str));
+                }
+            }
+        }
+        config::write_json_atomic(&tmp.join("monitor-config.json"), &cfg_val).unwrap();
+        let mut core = EngineCore::new(tmp.clone());
+        let snap = core.perform_scan().expect("scan");
+
+        // Codex should be attributed to "cool-app" and date 2026-12-01 with non-empty hour
+        assert!(snap.pointer("/byProject/cool-app").is_some());
+        assert!(snap.pointer("/byDayAll/2026-12-01").is_some());
+
+        // Neither deepseek nor cold-start should produce a cache-drop anomaly
+        let anomalies = snap.get("anomalySessions").and_then(|x| x.as_array()).unwrap();
+        for a in anomalies {
+            let reasons = a.get("reasons").and_then(|x| x.as_array()).unwrap();
+            assert!(!reasons.iter().any(|r| r.as_str().unwrap_or("").contains("缓存")));
+        }
+
+        // Redacted JSON export must not leak project name, session id, or notes
+        let redacted = aggregator::export_json(&snap, true);
+        assert!(!redacted.contains("cool-app"));
+        assert!(!redacted.contains("sess-cold"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_openai_prompt_tokens_deducts_cached_tokens() {
+        let tmp = std::env::temp_dir().join(format!("tm-oai-cache-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let oc_dir = tmp.join("home").join(".local").join("share").join("opencode").join("storage").join("message");
+        fs::create_dir_all(&oc_dir).unwrap();
+        fs::write(
+            oc_dir.join("m1.json"),
+            r#"{"model":"gpt-4o","usage":{"prompt_tokens":1000,"completion_tokens":100,"prompt_tokens_details":{"cached_tokens":600}}}"#,
+        ).unwrap();
+
+        let mut cfg_val = config::default_config_json();
+        let home_str = tmp.join("home").to_string_lossy().to_string();
+        if let Some(arr) = cfg_val["sources"].as_array_mut() {
+            for s in arr {
+                if let Some(r) = s.get("root").and_then(|x| x.as_str()) {
+                    s["root"] = json!(r.replace("{home}", &home_str));
+                }
+            }
+        }
+        config::write_json_atomic(&tmp.join("monitor-config.json"), &cfg_val).unwrap();
+        let cfg = config::load_monitor_config(&tmp.join("monitor-config.json"), &tmp).unwrap();
+        let mut st = HashMap::new();
+        let out = sources::scan_all_sources(&cfg, &mut st);
+        assert_eq!(out.records.len(), 1);
+        assert_eq!(out.records[0].input, 400);
+        assert_eq!(out.records[0].cache_read, 600);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_period_report_and_days_data_contract() {
+        let tmp = std::env::temp_dir().join(format!("tm-rep-contract-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let claude_dir = tmp.join("home").join(".claude").join("projects").join("proj-x");
+        fs::create_dir_all(&claude_dir).unwrap();
+
+        let now_iso = chrono::Local::now().to_rfc3339();
+        let line = format!(
+            "{{\"timestamp\":\"{now_iso}\",\"message\":{{\"model\":\"claude-sonnet-4\",\"usage\":{{\"input_tokens\":100000,\"output_tokens\":20000,\"cache_read_input_tokens\":50000,\"cache_creation_input_tokens\":0}}}}}}\n"
+        );
+        fs::write(claude_dir.join("s1.jsonl"), line).unwrap();
+
+        let mut cfg_val = config::default_config_json();
+        let home_str = tmp.join("home").to_string_lossy().to_string();
+        if let Some(arr) = cfg_val["sources"].as_array_mut() {
+            for s in arr {
+                if let Some(r) = s.get("root").and_then(|x| x.as_str()) {
+                    s["root"] = json!(r.replace("{home}", &home_str));
+                }
+            }
+        }
+        config::write_json_atomic(&tmp.join("monitor-config.json"), &cfg_val).unwrap();
+        let mut core = EngineCore::new(tmp.clone());
+        let snap = core.perform_scan().expect("scan");
+
+        let last_day = snap.pointer("/days/29").expect("last day");
+        assert_eq!(last_day.get("requests").and_then(|x| x.as_i64()), Some(1));
+        assert!(last_day.get("costCny").and_then(|x| x.as_f64()).unwrap_or(0.0) > 0.0);
+
+        let r7 = snap.pointer("/periodReports/7d").expect("7d report");
+        assert_eq!(r7.get("requests").and_then(|x| x.as_i64()), Some(1));
+        assert!(r7.get("costCny").and_then(|x| x.as_f64()).unwrap_or(0.0) > 0.0);
+        assert_eq!(
+            r7.pointer("/topModels/0/model").and_then(|x| x.as_str()),
+            Some("claude-sonnet-4")
+        );
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_rewritten_file_head_prefix_triggers_full_rescan() {
+        let tmp = std::env::temp_dir().join(format!("tm-rewrite-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let claude_dir = tmp.join("home").join(".claude").join("projects").join("proj-r");
+        fs::create_dir_all(&claude_dir).unwrap();
+        let fpath = claude_dir.join("s1.jsonl");
+
+        let mut cfg_val = config::default_config_json();
+        let home_str = tmp.join("home").to_string_lossy().to_string();
+        if let Some(arr) = cfg_val["sources"].as_array_mut() {
+            for s in arr {
+                if let Some(r) = s.get("root").and_then(|x| x.as_str()) {
+                    s["root"] = json!(r.replace("{home}", &home_str));
+                }
+            }
+        }
+        config::write_json_atomic(&tmp.join("monitor-config.json"), &cfg_val).unwrap();
+        let cfg = config::load_monitor_config(&tmp.join("monitor-config.json"), &tmp).unwrap();
+
+        let v1 = "{\"timestamp\":\"2026-12-13T01:00:00Z\",\"message\":{\"model\":\"claude-sonnet-4\",\"usage\":{\"input_tokens\":100,\"output_tokens\":10}}}\n";
+        fs::write(&fpath, v1).unwrap();
+        let mut st = HashMap::new();
+        let o1 = sources::scan_all_sources(&cfg, &mut st);
+        assert_eq!(o1.records.len(), 1);
+        assert_eq!(o1.records[0].input, 100);
+
+        // Rewrite file from byte 0 with larger content (same prefix length changed)
+        let v2 = "{\"timestamp\":\"2026-12-13T02:00:00Z\",\"message\":{\"model\":\"claude-opus-4\",\"usage\":{\"input_tokens\":999,\"output_tokens\":99}}}\n";
+        fs::write(&fpath, v2).unwrap();
+        let o2 = sources::scan_all_sources(&cfg, &mut st);
+        assert_eq!(o2.records.len(), 1);
+        assert_eq!(o2.records[0].model, "claude-opus-4");
+        assert_eq!(o2.records[0].input, 999);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_antigravity_incremental_and_issue_files() {
+        let tmp = std::env::temp_dir().join(format!("tm-ag-inc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let ag_dir = tmp.join("home").join(".gemini").join("antigravity").join("brain").join("conv-x").join(".system_generated").join("logs");
+        fs::create_dir_all(&ag_dir).unwrap();
+        let fpath = ag_dir.join("transcript.jsonl");
+
+        let mut cfg_val = config::default_config_json();
+        let home_str = tmp.join("home").to_string_lossy().to_string();
+        if let Some(arr) = cfg_val["sources"].as_array_mut() {
+            for s in arr {
+                if let Some(r) = s.get("root").and_then(|x| x.as_str()) {
+                    s["root"] = json!(r.replace("{home}", &home_str));
+                }
+            }
+        }
+        config::write_json_atomic(&tmp.join("monitor-config.json"), &cfg_val).unwrap();
+        let cfg = config::load_monitor_config(&tmp.join("monitor-config.json"), &tmp).unwrap();
+
+        let p1 = "{\"step_index\":1,\"created_at\":\"2026-12-13T01:00:00Z\",\"model\":\"gemini-4-neon-medium\",\"input_tokens\":100,\"output_tokens\":20}\n";
+        fs::write(&fpath, p1).unwrap();
+        let mut st = HashMap::new();
+        let o1 = sources::scan_all_sources(&cfg, &mut st);
+        assert_eq!(o1.records.len(), 1);
+
+        // Append a valid line + a broken line with input_tokens
+        let p2 = format!("{p1}{{\"step_index\":2,\"created_at\":\"2026-12-13T01:01:00Z\",\"model\":\"gemini-4-neon-medium\",\"input_tokens\":250,\"output_tokens\":30}}\n{{\"input_tokens\": broken\n");
+        fs::write(&fpath, p2).unwrap();
+        let o2 = sources::scan_all_sources(&cfg, &mut st);
+        assert_eq!(o2.records.len(), 2);
+        let ag_diag = o2.diagnostics.iter().find(|d| d.id == "antigravity").unwrap();
+        assert_eq!(ag_diag.invalid_records, 1);
+        assert_eq!(ag_diag.issue_files.len(), 1);
         let _ = fs::remove_dir_all(&tmp);
     }
 }

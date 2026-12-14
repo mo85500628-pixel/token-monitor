@@ -10,14 +10,11 @@ use std::path::Path;
 
 pub fn hash_record(r: &UsageRecord) -> String {
     let key = format!(
-        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
         r.source_file,
         r.event_id,
-        r.tool,
         r.model,
         r.ts,
-        r.session,
-        r.project,
         r.input,
         r.output,
         r.cache_read,
@@ -175,69 +172,103 @@ pub fn sync_ledger_incremental(
           archived=excluded.archived,
           updated_at=excluded.updated_at";
 
+    let mut failed_writes = 0usize;
     {
         let Ok(mut stmt_ev) = tx.prepare(upsert_event_sql) else {
-            return json!({ "ok": false, "available": false });
+            return json!({ "ok": false, "available": false, "error": "准备写入语句失败" });
         };
         let Ok(mut stmt_sf) = tx.prepare(upsert_file_sql) else {
-            return json!({ "ok": false, "available": false });
+            return json!({ "ok": false, "available": false, "error": "准备文件索引语句失败" });
         };
 
         if need_full {
-            let _ = tx.execute("UPDATE usage_events SET active=0 WHERE active=1", []);
-            let _ = tx.execute("UPDATE source_files SET archived=1, updated_at=?1 WHERE archived=0", params![&now]);
+            if tx.execute("UPDATE usage_events SET active=0 WHERE active=1", []).is_err() { failed_writes += 1; }
+            if tx.execute("UPDATE source_files SET archived=1, updated_at=?1 WHERE archived=0", params![&now]).is_err() { failed_writes += 1; }
             for r in all_records {
                 let h = hash_record(r);
                 let g = get_record_group(cfg, &r.model);
                 let cny = calculate_pricing(cfg, g, &r.model, r.ts, r.input, r.output, r.cache_read, r.cache_write).cny;
                 let first = *first_cost_map.entry(h.clone()).or_insert(cny);
-                let _ = stmt_ev.execute(params![
+                if stmt_ev.execute(params![
                     h, &now, &r.source_file, &r.tool, &r.model, &r.day, &r.hour, r.ts, &r.session, &r.project,
                     r.input, r.output, r.cache_read, r.cache_write, cny, first, &now
-                ]);
+                ]).is_err() {
+                    failed_writes += 1;
+                }
             }
             for (fp, entry) in file_state {
-                let _ = stmt_sf.execute(params![
+                if stmt_sf.execute(params![
                     fp, &entry.parser, entry.size as i64, entry.mtime_ms, entry.ctime_ms,
                     entry.recs.len() as i64, entry.invalid_records as i64, &entry.project,
                     if entry.archived { 1 } else { 0 }, &now
-                ]);
+                ]).is_err() {
+                    failed_writes += 1;
+                }
             }
         } else {
             for rem in removed_files {
-                let _ = tx.execute("UPDATE usage_events SET active=0 WHERE source_file=?1 AND active=1", params![rem]);
-                let _ = tx.execute("UPDATE source_files SET archived=1, updated_at=?1 WHERE source_file=?2", params![&now, rem]);
+                if tx.execute("UPDATE usage_events SET active=0 WHERE source_file=?1 AND active=1", params![rem]).is_err() { failed_writes += 1; }
+                if tx.execute("UPDATE source_files SET archived=1, updated_at=?1 WHERE source_file=?2", params![&now, rem]).is_err() { failed_writes += 1; }
             }
             for fp in changed_files {
-                let _ = tx.execute("UPDATE usage_events SET active=0 WHERE source_file=?1 AND active=1", params![fp]);
                 if let Some(entry) = file_state.get(fp) {
                     if !entry.archived {
-                        for r in &entry.recs {
+                        let slice = if entry.new_recs_start > 0 && entry.new_recs_start <= entry.recs.len() {
+                            &entry.recs[entry.new_recs_start..]
+                        } else {
+                            if tx.execute("UPDATE usage_events SET active=0 WHERE source_file=?1 AND active=1", params![fp]).is_err() {
+                                failed_writes += 1;
+                            }
+                            &entry.recs[..]
+                        };
+                        for r in slice {
                             let h = hash_record(r);
                             let g = get_record_group(cfg, &r.model);
                             let cny = calculate_pricing(cfg, g, &r.model, r.ts, r.input, r.output, r.cache_read, r.cache_write).cny;
                             let first = *first_cost_map.entry(h.clone()).or_insert(cny);
-                            let _ = stmt_ev.execute(params![
+                            if stmt_ev.execute(params![
                                 h, &now, &r.source_file, &r.tool, &r.model, &r.day, &r.hour, r.ts, &r.session, &r.project,
                                 r.input, r.output, r.cache_read, r.cache_write, cny, first, &now
-                            ]);
+                            ]).is_err() {
+                                failed_writes += 1;
+                            }
                         }
-                        let _ = stmt_sf.execute(params![
+                        if stmt_sf.execute(params![
                             fp, &entry.parser, entry.size as i64, entry.mtime_ms, entry.ctime_ms,
                             entry.recs.len() as i64, entry.invalid_records as i64, &entry.project, 0, &now
-                        ]);
+                        ]).is_err() {
+                            failed_writes += 1;
+                        }
                     }
                 }
             }
         }
-        let _ = tx.execute(
+        if tx.execute(
             "INSERT OR REPLACE INTO ledger_scans(scan_id,generated_at,event_count,synced_at) VALUES(?1,?2,?3,?4)",
             params![&now, generated_at, all_records.len() as i64, &now],
-        );
+        ).is_err() {
+            failed_writes += 1;
+        }
     }
 
     if let Err(e) = tx.commit() {
-        return json!({ "ok": false, "enabled": true, "available": false, "error": e.to_string() });
+        return json!({ "ok": false, "enabled": true, "available": false, "error": e.to_string(), "failedWrites": failed_writes });
+    }
+    if failed_writes > 0 {
+        return json!({
+            "ok": false,
+            "enabled": true,
+            "available": true,
+            "error": format!("{failed_writes} 条账本记录写入失败"),
+            "failedWrites": failed_writes
+        });
+    }
+    let inactive_cnt: i64 = conn
+        .query_row("SELECT COUNT(*) FROM usage_events WHERE active=0", [], |r| r.get(0))
+        .unwrap_or(0);
+    if inactive_cnt > 5000 {
+        let _ = conn.execute("DELETE FROM usage_events WHERE active=0", []);
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;");
     }
     get_ledger_summary_from_conn(&conn, if need_full { "full" } else { "incremental" })
 }
@@ -259,17 +290,22 @@ fn get_ledger_summary_from_conn(conn: &Connection, mode: &str) -> Value {
     })
 }
 
-pub fn analyze_session(db_path: &Path, session: &str) -> Value {
+pub fn analyze_session(db_path: &Path, cfg: &MonitorConfig, session: &str) -> Value {
     if !db_path.exists() {
         return json!({ "ok": false, "error": "事件账本尚未生成" });
     }
     let Ok(conn) = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
         return json!({ "ok": false, "error": "无法读取事件账本" });
     };
-    let Ok(mut stmt) = conn.prepare(
+    let use_first = cfg.pricing_history_mode == "preserve-first";
+    let sql = if use_first {
+        "SELECT timestamp_ms, day, hour, model, project, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, COALESCE(first_cost_cny, cost_cny)
+         FROM usage_events WHERE active=1 AND session=?1 ORDER BY timestamp_ms"
+    } else {
         "SELECT timestamp_ms, day, hour, model, project, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_cny
-         FROM usage_events WHERE active=1 AND session=?1 ORDER BY timestamp_ms",
-    ) else {
+         FROM usage_events WHERE active=1 AND session=?1 ORDER BY timestamp_ms"
+    };
+    let Ok(mut stmt) = conn.prepare(sql) else {
         return json!({ "ok": false, "error": "查询准备失败" });
     };
 
@@ -280,6 +316,7 @@ pub fn analyze_session(db_path: &Path, session: &str) -> Value {
     let mut causes: Vec<Value> = Vec::new();
     let mut timeline: Vec<Value> = Vec::new();
     let mut prev_tokens = 0i64;
+    let mut had_cached_turn = false;
 
     if let Ok(rows) = stmt.query_map(params![session], |r| {
         Ok((
@@ -316,14 +353,20 @@ pub fn analyze_session(db_path: &Path, session: &str) -> Value {
                     "detail": format!("单次请求较前一次增长 {:.1} 倍", ratio)
                 }));
             }
-            if cr == 0 && prev_tokens > 100_000 {
-                causes.push(json!({
-                    "type": "cache-drop",
-                    "time": ts,
-                    "model": mname,
-                    "tokens": tokens,
-                    "detail": "大上下文请求没有缓存读取"
-                }));
+            let g = get_record_group(cfg, &mname);
+            let supports_cache = g.track_cache && g.id != cfg.fallback_group.id;
+            if supports_cache {
+                if cr > 0 {
+                    had_cached_turn = true;
+                } else if had_cached_turn && tokens >= 100_000 {
+                    causes.push(json!({
+                        "type": "cache-drop",
+                        "time": ts,
+                        "model": mname,
+                        "tokens": tokens,
+                        "detail": "大上下文请求缓存突然失效"
+                    }));
+                }
             }
             prev_tokens = tokens;
             timeline.push(json!({
@@ -385,10 +428,14 @@ pub fn simulate_what_if(
         String::new()
     };
 
-    let Ok(mut stmt) = conn.prepare(
+    let sim_sql = if cfg.pricing_history_mode == "preserve-first" {
+        "SELECT model, timestamp_ms, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, COALESCE(first_cost_cny, cost_cny)
+         FROM usage_events WHERE active=1 AND (?1 = '' OR day >= ?1)"
+    } else {
         "SELECT model, timestamp_ms, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_cny
-         FROM usage_events WHERE active=1 AND (?1 = '' OR day >= ?1)",
-    ) else {
+         FROM usage_events WHERE active=1 AND (?1 = '' OR day >= ?1)"
+    };
+    let Ok(mut stmt) = conn.prepare(sim_sql) else {
         return json!({ "ok": false, "error": "查询准备失败" });
     };
 

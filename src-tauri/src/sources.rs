@@ -4,7 +4,8 @@ use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::fs;
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, UNIX_EPOCH};
 
@@ -44,6 +45,10 @@ pub struct CachedFileEntry {
     pub project: String,
     pub session_meta: HashMap<String, SessionMetaEntry>,
     pub archived: bool,
+    pub parsed_offset: u64,
+    pub parsed_lines: usize,
+    pub new_recs_start: usize,
+    pub head_prefix: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -62,6 +67,7 @@ pub struct SourceDiagnostic {
     pub failed_files: usize,
     pub elapsed_ms: u64,
     pub error: String,
+    pub issue_files: Vec<String>,
 }
 
 pub struct ScanOutput {
@@ -109,12 +115,16 @@ fn matches_filter(file_name: &str, filter: &str) -> bool {
         return true;
     }
     let f_low = file_name.to_lowercase();
-    let p_low = filter.to_lowercase();
-    if let Some(ext) = p_low.strip_prefix("*.") {
-        f_low.ends_with(&format!(".{ext}"))
-    } else {
-        f_low == p_low
-    }
+    filter.split(',').any(|part| {
+        let p_low = part.trim().to_lowercase();
+        if p_low.is_empty() {
+            false
+        } else if let Some(ext) = p_low.strip_prefix("*.") {
+            f_low.ends_with(&format!(".{ext}"))
+        } else {
+            f_low == p_low
+        }
+    })
 }
 
 fn collect_files(root: &Path, filter: &str, out: &mut Vec<PathBuf>) {
@@ -137,32 +147,80 @@ fn collect_files(root: &Path, filter: &str, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn load_kimi_projects() -> HashMap<String, String> {
+fn load_kimi_projects_from(idx: &Path) -> HashMap<String, String> {
     let mut map = HashMap::new();
-    let idx = home_dir().join(".kimi-code").join("projects.json");
     let Ok(text) = fs::read_to_string(idx) else {
         return map;
     };
     let Ok(val) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) else {
         return map;
     };
-    if let Some(obj) = val.as_object() {
+    let source_obj = val.get("projects").and_then(|x| x.as_object()).or_else(|| val.as_object());
+    if let Some(obj) = source_obj {
         for (k, v) in obj {
             if let Some(s) = v.as_str() {
                 map.insert(k.clone(), s.to_string());
-            } else if let Some(p) = v.get("project").and_then(|x| x.as_str()) {
-                map.insert(k.clone(), p.to_string());
+            } else if let Some(name) = v.get("name").or_else(|| v.get("project")).and_then(|x| x.as_str()) {
+                map.insert(k.clone(), name.to_string());
+            } else if let Some(root) = v.get("root").and_then(|x| x.as_str()) {
+                if let Some(base) = Path::new(root).file_name().and_then(|x| x.to_str()) {
+                    map.insert(k.clone(), base.to_string());
+                }
             }
         }
     }
     map
 }
 
+fn load_kimi_projects() -> HashMap<String, String> {
+    load_kimi_projects_from(&home_dir().join(".kimi-code").join("projects.json"))
+}
+
+#[cfg(test)]
+pub fn load_kimi_projects_from_test(idx: &Path) -> HashMap<String, String> {
+    load_kimi_projects_from(idx)
+}
+
+fn read_head_prefix(path: &Path) -> Vec<u8> {
+    let Ok(mut f) = File::open(path) else {
+        return Vec::new();
+    };
+    let mut buf = vec![0u8; 256];
+    match f.read(&mut buf) {
+        Ok(n) => {
+            buf.truncate(n);
+            buf
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
+fn read_complete_bytes_from(path: &Path, start_offset: u64) -> Result<(Vec<u8>, u64), String> {
+    let mut f = File::open(path).map_err(|e| e.to_string())?;
+    if start_offset > 0 {
+        f.seek(SeekFrom::Start(start_offset)).map_err(|e| e.to_string())?;
+    }
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    if buf.is_empty() {
+        return Ok((buf, start_offset));
+    }
+    if let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') {
+        let complete_len = last_nl + 1;
+        buf.truncate(complete_len);
+        Ok((buf, start_offset + complete_len as u64))
+    } else {
+        Ok((Vec::new(), start_offset))
+    }
+}
+
 fn parse_kimi_file(
     path: &Path,
     projects: &HashMap<String, String>,
     meta_out: &mut HashMap<String, SessionMetaEntry>,
-) -> Result<(Vec<UsageRecord>, usize, String), String> {
+    start_offset: u64,
+    start_ordinal: usize,
+) -> Result<(Vec<UsageRecord>, usize, String, u64, usize), String> {
     let dir = path.parent().unwrap_or(path);
     let mut session_dir = dir.parent().unwrap_or(dir);
     if session_dir.file_name().and_then(|x| x.to_str()) == Some("agents") {
@@ -173,7 +231,23 @@ fn parse_kimi_file(
         .and_then(|x| x.to_str())
         .unwrap_or("unknown")
         .to_string();
-    let project = projects.get(&session).cloned().unwrap_or_default();
+    let workspace_id = session_dir
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|x| x.to_str())
+        .unwrap_or("");
+    let project = projects
+        .get(workspace_id)
+        .or_else(|| projects.get(&session))
+        .cloned()
+        .unwrap_or_else(|| {
+            if let Some(rest) = workspace_id.strip_prefix("wd_") {
+                if let Some((name, _hash)) = rest.rsplit_once('_') {
+                    return name.to_string();
+                }
+            }
+            String::new()
+        });
 
     let mut title = String::new();
     let state_json = session_dir.join("state.json");
@@ -192,30 +266,27 @@ fn parse_kimi_file(
         },
     );
 
-    let bytes = fs::read(path).map_err(|e| e.to_string())?;
-    let ends_with_newline = bytes.is_empty() || bytes[bytes.len() - 1] == b'\n';
+    let (bytes, new_offset) = read_complete_bytes_from(path, start_offset)?;
     let text = String::from_utf8_lossy(&bytes);
-    let lines: Vec<&str> = text.split('\n').collect();
-    let limit = if ends_with_newline {
-        lines.len()
-    } else {
-        lines.len().saturating_sub(1)
-    };
-
     let mut records = Vec::new();
     let mut invalid = 0usize;
-    let mut ordinal = 0usize;
+    let mut ordinal = start_ordinal;
+    let mut line_count = 0usize;
     let path_str = path.to_string_lossy().to_string();
 
-    for raw_line in lines.iter().take(limit) {
+    for raw_line in text.split_terminator('\n') {
+        line_count += 1;
         let line = raw_line.trim_end_matches('\r');
-        if line.is_empty() || !line.contains("\"type\":\"usage.record\"") {
+        if line.is_empty() || (!line.contains("\"type\":\"usage.record\"") && !line.contains("\"type\": \"usage.record\"")) {
             continue;
         }
         let Ok(j) = serde_json::from_str::<Value>(line) else {
             invalid += 1;
             continue;
         };
+        if j.get("type").and_then(|x| x.as_str()) != Some("usage.record") {
+            continue;
+        }
         let Some(u) = j.get("usage") else {
             invalid += 1;
             continue;
@@ -240,10 +311,14 @@ fn parse_kimi_file(
         ordinal += 1;
     }
 
-    Ok((records, invalid, project))
+    Ok((records, invalid, project, new_offset, line_count))
 }
 
-fn parse_claude_file(path: &Path) -> Result<(Vec<UsageRecord>, usize, String), String> {
+fn parse_claude_file(
+    path: &Path,
+    start_offset: u64,
+    start_line_idx: usize,
+) -> Result<(Vec<UsageRecord>, usize, String, u64, usize), String> {
     let session = path
         .file_stem()
         .and_then(|x| x.to_str())
@@ -255,48 +330,60 @@ fn parse_claude_file(path: &Path) -> Result<(Vec<UsageRecord>, usize, String), S
         .and_then(|x| x.to_str())
         .unwrap_or("")
         .to_string();
-    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let (bytes, new_offset) = read_complete_bytes_from(path, start_offset)?;
+    let text = String::from_utf8_lossy(&bytes);
     let path_str = path.to_string_lossy().to_string();
     let mut records = Vec::new();
     let mut invalid = 0usize;
+    let mut line_count = 0usize;
 
-    for (idx, raw_line) in text.lines().enumerate() {
-        if raw_line.is_empty() || !raw_line.contains("\"usage\"") {
+    for (idx, raw_line) in text.split_terminator('\n').enumerate() {
+        line_count += 1;
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() || !line.contains("\"usage\"") {
             continue;
         }
-        let Ok(j) = serde_json::from_str::<Value>(raw_line) else {
+        let Ok(j) = serde_json::from_str::<Value>(line) else {
             invalid += 1;
             continue;
         };
         let Some(msg) = j.get("message") else { continue };
         let Some(u) = msg.get("usage") else { continue };
+        let model = msg.get("model").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+        let inp = u.get("input_tokens").and_then(|x| x.as_i64()).unwrap_or(0);
+        let outp = u.get("output_tokens").and_then(|x| x.as_i64()).unwrap_or(0);
+        let cr = u.get("cache_read_input_tokens").and_then(|x| x.as_i64()).unwrap_or(0);
+        let cw = u.get("cache_creation_input_tokens").and_then(|x| x.as_i64()).unwrap_or(0);
+        if model == "<synthetic>" || (inp == 0 && outp == 0 && cr == 0 && cw == 0) {
+            continue;
+        }
         let ts = j
             .get("timestamp")
             .and_then(|x| x.as_str())
             .and_then(parse_iso_to_ms)
             .unwrap_or(0);
-        let day = if ts > 0 {
-            format_local_day_hour(ts).0
+        let (day, hour) = if ts > 0 {
+            format_local_day_hour(ts)
         } else {
-            String::new()
+            (String::new(), String::new())
         };
         records.push(UsageRecord {
-            event_id: format!("line:{}", idx + 1),
+            event_id: format!("line:{}", start_line_idx + idx + 1),
             tool: "Claude Code".into(),
             source_file: path_str.clone(),
-            model: msg.get("model").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            model,
             day,
-            hour: String::new(),
+            hour,
             ts,
             session: session.clone(),
             project: project.clone(),
-            input: u.get("input_tokens").and_then(|x| x.as_i64()).unwrap_or(0),
-            output: u.get("output_tokens").and_then(|x| x.as_i64()).unwrap_or(0),
-            cache_read: u.get("cache_read_input_tokens").and_then(|x| x.as_i64()).unwrap_or(0),
-            cache_write: u.get("cache_creation_input_tokens").and_then(|x| x.as_i64()).unwrap_or(0),
+            input: inp,
+            output: outp,
+            cache_read: cr,
+            cache_write: cw,
         });
     }
-    Ok((records, invalid, project))
+    Ok((records, invalid, project, new_offset, line_count))
 }
 
 fn parse_codex_file(path: &Path, mtime_ms: i64) -> Result<(Vec<UsageRecord>, usize, String), String> {
@@ -304,6 +391,7 @@ fn parse_codex_file(path: &Path, mtime_ms: i64) -> Result<(Vec<UsageRecord>, usi
     let mut invalid = 0usize;
     let mut marks: Vec<(String, String)> = Vec::new();
     let mut current_model = "(unknown)".to_string();
+    let mut codex_project = String::new();
     let mut pending_usage: Option<String> = None;
 
     for line in text.lines() {
@@ -317,6 +405,20 @@ fn parse_codex_file(path: &Path, mtime_ms: i64) -> Result<(Vec<UsageRecord>, usi
                     if v.get("type").and_then(|x| x.as_str()) == Some("turn_context") {
                         if let Some(m) = v.pointer("/payload/model").and_then(|x| x.as_str()) {
                             next_model = m.to_string();
+                        }
+                        if codex_project.is_empty() {
+                            if let Some(cwd) = v.pointer("/payload/cwd").and_then(|x| x.as_str()) {
+                                let parts: Vec<String> = cwd
+                                    .split(|c| c == '\\' || c == '/')
+                                    .map(|s| s.trim().to_string())
+                                    .filter(|s| !s.is_empty())
+                                    .collect();
+                                if let Some(found) = parts.iter().rev().find(|s| !is_generic_or_file_segment(s)) {
+                                    codex_project = found.clone();
+                                } else if let Some(last) = parts.last() {
+                                    codex_project = last.clone();
+                                }
+                            }
                         }
                     }
                 }
@@ -339,7 +441,7 @@ fn parse_codex_file(path: &Path, mtime_ms: i64) -> Result<(Vec<UsageRecord>, usi
     }
 
     let mut seg_order: Vec<String> = Vec::new();
-    let mut segments: HashMap<String, (i64, i64, i64)> = HashMap::new();
+    let mut segments: HashMap<String, (i64, i64, i64, i64)> = HashMap::new();
     let (mut prev_in, mut prev_out, mut prev_cached) = (0i64, 0i64, 0i64);
 
     for (model_key, line) in marks {
@@ -350,6 +452,11 @@ fn parse_codex_file(path: &Path, mtime_ms: i64) -> Result<(Vec<UsageRecord>, usi
         let Some(u) = v.pointer("/payload/info/total_token_usage") else {
             continue;
         };
+        let line_ts = v
+            .get("timestamp")
+            .and_then(|x| x.as_str())
+            .and_then(parse_iso_to_ms)
+            .unwrap_or(mtime_ms);
         let tot_in = u.get("input_tokens").and_then(|x| x.as_i64()).unwrap_or(0);
         let tot_out = u.get("output_tokens").and_then(|x| x.as_i64()).unwrap_or(0);
         let tot_cached = u.get("cached_input_tokens").and_then(|x| x.as_i64()).unwrap_or(0);
@@ -365,16 +472,18 @@ fn parse_codex_file(path: &Path, mtime_ms: i64) -> Result<(Vec<UsageRecord>, usi
 
         if !segments.contains_key(&model_key) {
             seg_order.push(model_key.clone());
-            segments.insert(model_key.clone(), (0, 0, 0));
+            segments.insert(model_key.clone(), (0, 0, 0, line_ts));
         }
         if let Some(entry) = segments.get_mut(&model_key) {
             entry.0 += (d_in - d_cached).max(0);
             entry.1 += d_out;
             entry.2 += d_cached;
+            if line_ts > 0 {
+                entry.3 = line_ts;
+            }
         }
     }
 
-    let day = format_local_day_hour(mtime_ms).0;
     let session = path
         .file_stem()
         .and_then(|x| x.to_str())
@@ -383,20 +492,21 @@ fn parse_codex_file(path: &Path, mtime_ms: i64) -> Result<(Vec<UsageRecord>, usi
     let path_str = path.to_string_lossy().to_string();
     let mut records = Vec::new();
     for key in seg_order {
-        if let Some(&(inp, outp, cr)) = segments.get(&key) {
+        if let Some(&(inp, outp, cr, seg_ts)) = segments.get(&key) {
             if inp == 0 && outp == 0 && cr == 0 {
                 continue;
             }
+            let (day, hour) = format_local_day_hour(seg_ts);
             records.push(UsageRecord {
                 event_id: format!("token-count:{key}"),
                 tool: "Codex".into(),
                 source_file: path_str.clone(),
                 model: key,
-                day: day.clone(),
-                hour: String::new(),
-                ts: mtime_ms,
+                day,
+                hour,
+                ts: seg_ts,
                 session: session.clone(),
-                project: String::new(),
+                project: codex_project.clone(),
                 input: inp,
                 output: outp,
                 cache_read: cr,
@@ -404,7 +514,26 @@ fn parse_codex_file(path: &Path, mtime_ms: i64) -> Result<(Vec<UsageRecord>, usi
             });
         }
     }
-    Ok((records, invalid, String::new()))
+    Ok((records, invalid, codex_project))
+}
+
+fn is_generic_or_file_segment(seg: &str) -> bool {
+    if seg.is_empty() || seg.starts_with('.') || seg.len() > 80 {
+        return true;
+    }
+    let looks_like_file = seg
+        .rsplit_once('.')
+        .map(|(_, ext)| !ext.is_empty() && ext.len() <= 6 && ext.chars().all(|c| c.is_ascii_alphanumeric()))
+        .unwrap_or(false);
+    if looks_like_file {
+        return true;
+    }
+    matches!(
+        seg.to_ascii_lowercase().as_str(),
+        "projects" | "src" | "workspace" | "workspaces" | "repos" | "docs" | "data"
+            | "tests" | "test" | "app" | "lib" | "dist" | "build" | "release"
+            | "scripts" | "assets" | "images" | "tmp" | "temp" | "node_modules"
+    )
 }
 
 fn infer_antigravity_project(tool_calls: &Value) -> Option<String> {
@@ -424,12 +553,23 @@ fn infer_antigravity_project(tool_calls: &Value) -> Option<String> {
                 let marker_low = marker.to_ascii_lowercase();
                 if let Some(pos) = cleaned_low.find(&marker_low) {
                     let rest = &cleaned.get(pos + marker.len()..).unwrap_or("");
-                    let seg: String = rest
-                        .chars()
-                        .take_while(|&c| c != '\\' && c != '/' && c != '"' && c != '\'' && !c.is_whitespace())
+                    let parts: Vec<String> = rest
+                        .split(|c| c == '\\' || c == '/')
+                        .map(|p| p.trim_matches(|c: char| c == '"' || c == '\'' || c.is_whitespace()).to_string())
+                        .filter(|p| !p.is_empty())
                         .collect();
-                    if !seg.is_empty() && !seg.starts_with('.') && seg.len() <= 80 {
-                        return Some(seg);
+                    if let Some(first) = parts.first() {
+                        if !is_generic_or_file_segment(first) {
+                            return Some(first.clone());
+                        }
+                        if let Some(second) = parts.get(1) {
+                            if !is_generic_or_file_segment(second) {
+                                return Some(second.clone());
+                            }
+                        }
+                        if marker_low.contains("my-code") {
+                            return Some("my-code".to_string());
+                        }
                     }
                 }
             }
@@ -438,7 +578,13 @@ fn infer_antigravity_project(tool_calls: &Value) -> Option<String> {
     None
 }
 
-fn parse_antigravity_file(path: &Path, mtime_ms: i64) -> Result<(Vec<UsageRecord>, usize, String), String> {
+fn parse_antigravity_file(
+    path: &Path,
+    mtime_ms: i64,
+    start_offset: u64,
+    start_line_idx: usize,
+    prev_project: &str,
+) -> Result<(Vec<UsageRecord>, usize, String, u64, usize), String> {
     let dir = path.parent().unwrap_or(path);
     let mut session = dir
         .file_name()
@@ -455,13 +601,17 @@ fn parse_antigravity_file(path: &Path, mtime_ms: i64) -> Result<(Vec<UsageRecord
         }
     }
 
-    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let (bytes, new_offset) = read_complete_bytes_from(path, start_offset)?;
+    let text = String::from_utf8_lossy(&bytes);
     let path_str = path.to_string_lossy().to_string();
     let mut records = Vec::new();
     let mut invalid = 0usize;
-    let mut inferred_project = String::new();
+    let mut line_count = 0usize;
+    let mut inferred_project = prev_project.to_string();
 
-    for (idx, line) in text.lines().enumerate() {
+    for (idx, raw_line) in text.split_terminator('\n').enumerate() {
+        line_count += 1;
+        let line = raw_line.trim_end_matches('\r');
         if line.is_empty() || (!line.contains("\"input_tokens\"") && !line.contains("\"output_tokens\"")) {
             continue;
         }
@@ -492,7 +642,7 @@ fn parse_antigravity_file(path: &Path, mtime_ms: i64) -> Result<(Vec<UsageRecord
         let event_id = if let Some(step) = j.get("step_index").and_then(|x| x.as_i64()) {
             format!("step:{step}")
         } else {
-            format!("line:{}", idx + 1)
+            format!("line:{}", start_line_idx + idx + 1)
         };
         records.push(UsageRecord {
             event_id,
@@ -515,7 +665,7 @@ fn parse_antigravity_file(path: &Path, mtime_ms: i64) -> Result<(Vec<UsageRecord
             r.project = inferred_project.clone();
         }
     }
-    Ok((records, invalid, inferred_project))
+    Ok((records, invalid, inferred_project, new_offset, line_count))
 }
 
 fn pick_i64(u: &Value, keys: &[&str]) -> i64 {
@@ -525,6 +675,124 @@ fn pick_i64(u: &Value, keys: &[&str]) -> i64 {
         }
     }
     0
+}
+
+fn extract_record_from_value(
+    j: &Value,
+    event_id: String,
+    mtime_ms: i64,
+    tool_name: &str,
+    path_str: &str,
+    session: &str,
+    project: &str,
+) -> Option<UsageRecord> {
+    // Handle Cline / Roo Code ui_messages.json entries: { type: "say", say: "api_req_started", text: "{...}" }
+    if j.get("say").and_then(|x| x.as_str()) == Some("api_req_started") {
+        if let Some(txt) = j.get("text").and_then(|x| x.as_str()) {
+            if let Ok(inner) = serde_json::from_str::<Value>(txt) {
+                let inp = pick_i64(&inner, &["tokensIn", "input_tokens", "input"]);
+                let outp = pick_i64(&inner, &["tokensOut", "output_tokens", "output"]);
+                let cr = pick_i64(&inner, &["cacheReads", "cache_read_input_tokens", "cacheRead"]);
+                let cw = pick_i64(&inner, &["cacheWrites", "cache_creation_input_tokens", "cacheWrite"]);
+                if inp > 0 || outp > 0 || cr > 0 || cw > 0 {
+                    let model = inner
+                        .get("model")
+                        .or_else(|| inner.get("modelId"))
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("(unknown)")
+                        .to_string();
+                    let ts = j
+                        .get("ts")
+                        .and_then(|x| x.as_i64())
+                        .map(|n| if n > 1_000_000_000_000 { n } else { n * 1000 })
+                        .unwrap_or(mtime_ms);
+                    let (day, hour) = format_local_day_hour(ts);
+                    return Some(UsageRecord {
+                        event_id,
+                        tool: tool_name.to_string(),
+                        source_file: path_str.to_string(),
+                        model,
+                        day,
+                        hour,
+                        ts,
+                        session: session.to_string(),
+                        project: project.to_string(),
+                        input: inp,
+                        output: outp,
+                        cache_read: cr,
+                        cache_write: cw,
+                    });
+                }
+            }
+        }
+        return None;
+    }
+
+    let u = j
+        .get("usage")
+        .or_else(|| j.get("tokens"))
+        .or_else(|| j.pointer("/message/usage"))
+        .or_else(|| j.pointer("/response/usage"))
+        .unwrap_or(j);
+    let has_prompt_tokens = u.get("prompt_tokens").and_then(|x| x.as_i64()).is_some();
+    let raw_inp = pick_i64(u, &["input_tokens", "prompt_tokens", "inputOther", "input"]);
+    let outp = pick_i64(u, &["output_tokens", "completion_tokens", "output"]);
+    let detail_cached = u
+        .pointer("/prompt_tokens_details/cached_tokens")
+        .or_else(|| u.pointer("/input_tokens_details/cached_tokens"))
+        .and_then(|x| x.as_i64())
+        .unwrap_or(0);
+    let cr = pick_i64(u, &["cache_read_input_tokens", "cache_read_tokens", "cached_tokens", "cached", "inputCacheRead", "cacheRead"])
+        + detail_cached
+        + u.pointer("/cache/read").and_then(|x| x.as_i64()).unwrap_or(0);
+    let openai_inclusive = has_prompt_tokens || detail_cached > 0 || u.get("cached_tokens").is_some();
+    let inp = if openai_inclusive && cr > 0 && raw_inp >= cr {
+        raw_inp - cr
+    } else {
+        raw_inp
+    };
+    let cw = pick_i64(u, &["cache_creation_input_tokens", "cache_write_tokens", "inputCacheCreation", "cacheWrite"])
+        + u.pointer("/cache/write").and_then(|x| x.as_i64()).unwrap_or(0);
+    if inp == 0 && outp == 0 && cr == 0 && cw == 0 {
+        return None;
+    }
+    let model = j
+        .get("model")
+        .or_else(|| j.get("modelID"))
+        .or_else(|| j.pointer("/message/model"))
+        .or_else(|| j.pointer("/payload/model"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("(unknown)")
+        .to_string();
+    let ts = j
+        .get("timestamp")
+        .or_else(|| j.get("created_at"))
+        .and_then(|x| x.as_str())
+        .and_then(parse_iso_to_ms)
+        .or_else(|| {
+            j.get("time")
+                .or_else(|| j.pointer("/time/created"))
+                .or_else(|| j.get("ts"))
+                .and_then(|x| x.as_i64())
+                .map(|n| if n > 1_000_000_000_000 { n } else { n * 1000 })
+        })
+        .unwrap_or(mtime_ms);
+    let (day, hour) = format_local_day_hour(ts);
+    Some(UsageRecord {
+        event_id,
+        tool: tool_name.to_string(),
+        source_file: path_str.to_string(),
+        model,
+        day,
+        hour,
+        ts,
+        session: session.to_string(),
+        project: project.to_string(),
+        input: inp,
+        output: outp,
+        cache_read: cr,
+        cache_write: cw,
+    })
 }
 
 fn parse_generic_file(path: &Path, mtime_ms: i64, tool_name: &str) -> Result<(Vec<UsageRecord>, usize, String), String> {
@@ -544,6 +812,33 @@ fn parse_generic_file(path: &Path, mtime_ms: i64, tool_name: &str) -> Result<(Ve
     let mut records = Vec::new();
     let mut invalid = 0usize;
 
+    let trimmed = text.trim_start_matches('\u{feff}').trim();
+    if trimmed.starts_with('[') || (trimmed.starts_with('{') && !trimmed.contains('\n') || path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("json")).unwrap_or(false)) {
+        if let Ok(root_val) = serde_json::from_str::<Value>(trimmed) {
+            if let Some(arr) = root_val.as_array() {
+                for (idx, item) in arr.iter().enumerate() {
+                    if let Some(rec) = extract_record_from_value(item, format!("json:{idx}"), mtime_ms, tool_name, &path_str, &session, &project) {
+                        records.push(rec);
+                    }
+                }
+                return Ok((records, invalid, project));
+            }
+            if let Some(msgs) = root_val.get("messages").and_then(|x| x.as_array()) {
+                let sess_id = root_val.get("sessionId").and_then(|x| x.as_str()).unwrap_or(&session);
+                for (idx, item) in msgs.iter().enumerate() {
+                    if let Some(rec) = extract_record_from_value(item, format!("msg:{idx}"), mtime_ms, tool_name, &path_str, sess_id, &project) {
+                        records.push(rec);
+                    }
+                }
+                return Ok((records, invalid, project));
+            }
+            if let Some(rec) = extract_record_from_value(&root_val, "json:0".into(), mtime_ms, tool_name, &path_str, &session, &project) {
+                records.push(rec);
+            }
+            return Ok((records, invalid, project));
+        }
+    }
+
     for (idx, line) in text.lines().enumerate() {
         if line.is_empty() || !line.contains('{') {
             continue;
@@ -552,50 +847,9 @@ fn parse_generic_file(path: &Path, mtime_ms: i64, tool_name: &str) -> Result<(Ve
             invalid += 1;
             continue;
         };
-        let u = j
-            .get("usage")
-            .or_else(|| j.pointer("/message/usage"))
-            .or_else(|| j.pointer("/response/usage"))
-            .unwrap_or(&j);
-        let inp = pick_i64(u, &["input_tokens", "prompt_tokens", "inputOther", "input"]);
-        let outp = pick_i64(u, &["output_tokens", "completion_tokens", "output"]);
-        let cr = pick_i64(u, &["cache_read_input_tokens", "cache_read_tokens", "cached_tokens", "inputCacheRead", "cacheRead"]);
-        let cw = pick_i64(u, &["cache_creation_input_tokens", "cache_write_tokens", "inputCacheCreation", "cacheWrite"]);
-        if inp == 0 && outp == 0 && cr == 0 && cw == 0 {
-            continue;
+        if let Some(rec) = extract_record_from_value(&j, format!("line:{}", idx + 1), mtime_ms, tool_name, &path_str, &session, &project) {
+            records.push(rec);
         }
-        let model = j
-            .get("model")
-            .or_else(|| j.pointer("/message/model"))
-            .or_else(|| j.pointer("/payload/model"))
-            .and_then(|x| x.as_str())
-            .unwrap_or("(unknown)")
-            .to_string();
-        let ts = j
-            .get("timestamp")
-            .or_else(|| j.get("created_at"))
-            .and_then(|x| x.as_str())
-            .and_then(parse_iso_to_ms)
-            .or_else(|| {
-                j.get("time").and_then(|x| x.as_i64()).map(|n| if n > 1_000_000_000_000 { n } else { n * 1000 })
-            })
-            .unwrap_or(mtime_ms);
-        let (day, hour) = format_local_day_hour(ts);
-        records.push(UsageRecord {
-            event_id: format!("line:{}", idx + 1),
-            tool: tool_name.to_string(),
-            source_file: path_str.clone(),
-            model,
-            day,
-            hour,
-            ts,
-            session: session.clone(),
-            project: project.clone(),
-            input: inp,
-            output: outp,
-            cache_read: cr,
-            cache_write: cw,
-        });
     }
     Ok((records, invalid, project))
 }
@@ -631,6 +885,7 @@ pub fn scan_all_sources(
             failed_files: 0,
             elapsed_ms: 0,
             error: String::new(),
+            issue_files: Vec::new(),
         };
 
         if !adapter.enabled {
@@ -663,44 +918,101 @@ pub fn scan_all_sources(
             let size = meta.len();
             let (mtime_ms, ctime_ms) = file_times_ms(&meta);
 
-            if let Some(cached) = file_state.get(&key) {
-                if !cached.archived
-                    && cached.parser == adapter.parser
-                    && cached.size == size
-                    && cached.mtime_ms == mtime_ms
-                    && cached.ctime_ms == ctime_ms
-                {
-                    reused_files += 1;
-                    diag.cached_files += 1;
-                    diag.records += cached.recs.len();
-                    diag.invalid_records += cached.invalid_records;
-                    all_records.extend(cached.recs.iter().cloned());
-                    for (sk, sv) in &cached.session_meta {
-                        session_meta.insert(sk.clone(), sv.clone());
+            let mut incremental_done = false;
+            if let Some(cached) = file_state.get_mut(&key) {
+                if !cached.archived && cached.parser == adapter.parser {
+                    if cached.size == size && cached.mtime_ms == mtime_ms && cached.ctime_ms == ctime_ms {
+                        reused_files += 1;
+                        diag.cached_files += 1;
+                        diag.records += cached.recs.len();
+                        diag.invalid_records += cached.invalid_records;
+                        all_records.extend(cached.recs.iter().cloned());
+                        for (sk, sv) in &cached.session_meta {
+                            session_meta.insert(sk.clone(), sv.clone());
+                        }
+                        continue;
                     }
-                    continue;
+                    if (adapter.parser == "kimi-code" || adapter.parser == "claude-jsonl" || adapter.parser == "antigravity-jsonl")
+                        && cached.parsed_offset > 0
+                        && size > cached.parsed_offset
+                        && !cached.head_prefix.is_empty()
+                        && read_head_prefix(&file_path) == cached.head_prefix
+                    {
+                        let mut local_meta = HashMap::new();
+                        let inc_res = match adapter.parser.as_str() {
+                            "kimi-code" => parse_kimi_file(&file_path, &projects, &mut local_meta, cached.parsed_offset, cached.recs.len()),
+                            "claude-jsonl" => parse_claude_file(&file_path, cached.parsed_offset, cached.parsed_lines),
+                            "antigravity-jsonl" => parse_antigravity_file(&file_path, mtime_ms, cached.parsed_offset, cached.parsed_lines, &cached.project),
+                            _ => unreachable!(),
+                        };
+                        if let Ok((new_recs, new_invalid, new_proj, new_offset, new_lines)) = inc_res {
+                            let advanced = new_offset > cached.parsed_offset;
+                            cached.size = size;
+                            cached.mtime_ms = mtime_ms;
+                            cached.ctime_ms = ctime_ms;
+                            cached.parsed_offset = new_offset;
+                            cached.parsed_lines += new_lines;
+                            cached.invalid_records += new_invalid;
+                            if cached.project.is_empty() && !new_proj.is_empty() {
+                                cached.project = new_proj;
+                            }
+                            cached.new_recs_start = cached.recs.len();
+                            cached.recs.extend(new_recs);
+                            for (sk, sv) in &local_meta {
+                                cached.session_meta.insert(sk.clone(), sv.clone());
+                                session_meta.insert(sk.clone(), sv.clone());
+                            }
+                            if advanced {
+                                rebuilt_files += 1;
+                                changed_files.push(key.clone());
+                            } else {
+                                reused_files += 1;
+                                diag.cached_files += 1;
+                            }
+                            if cached.invalid_records > 0 && diag.issue_files.len() < 10 {
+                                diag.issue_files.push(format!("{key} ({} 条异常)", cached.invalid_records));
+                            }
+                            diag.records += cached.recs.len();
+                            diag.invalid_records += cached.invalid_records;
+                            all_records.extend(cached.recs.iter().cloned());
+                            incremental_done = true;
+                        }
+                    }
                 }
+            }
+            if incremental_done {
+                continue;
             }
 
             let mut local_meta = HashMap::new();
             let parsed = match adapter.parser.as_str() {
-                "kimi-code" => parse_kimi_file(&file_path, &projects, &mut local_meta),
-                "claude-jsonl" => parse_claude_file(&file_path),
-                "codex-jsonl" => parse_codex_file(&file_path, mtime_ms),
-                "antigravity-jsonl" => parse_antigravity_file(&file_path, mtime_ms),
-                _ => parse_generic_file(&file_path, mtime_ms, &adapter.tool),
+                "kimi-code" => parse_kimi_file(&file_path, &projects, &mut local_meta, 0, 0),
+                "claude-jsonl" => parse_claude_file(&file_path, 0, 0),
+                "codex-jsonl" => parse_codex_file(&file_path, mtime_ms)
+                    .map(|(r, inv, p)| (r, inv, p, 0u64, 0usize)),
+                "antigravity-jsonl" => parse_antigravity_file(&file_path, mtime_ms, 0, 0, ""),
+                _ => parse_generic_file(&file_path, mtime_ms, &adapter.tool)
+                    .map(|(r, inv, p)| (r, inv, p, 0u64, 0usize)),
             };
 
             match parsed {
-                Ok((recs, invalid, proj)) => {
+                Ok((recs, invalid, proj, parsed_offset, parsed_lines)) => {
                     rebuilt_files += 1;
                     changed_files.push(key.clone());
                     diag.records += recs.len();
                     diag.invalid_records += invalid;
+                    if invalid > 0 && diag.issue_files.len() < 10 {
+                        diag.issue_files.push(format!("{key} ({invalid} 条异常)"));
+                    }
                     for (sk, sv) in &local_meta {
                         session_meta.insert(sk.clone(), sv.clone());
                     }
                     all_records.extend(recs.iter().cloned());
+                    let head_prefix = if adapter.parser == "kimi-code" || adapter.parser == "claude-jsonl" || adapter.parser == "antigravity-jsonl" {
+                        read_head_prefix(&file_path)
+                    } else {
+                        Vec::new()
+                    };
                     file_state.insert(
                         key,
                         CachedFileEntry {
@@ -713,12 +1025,19 @@ pub fn scan_all_sources(
                             project: proj,
                             session_meta: local_meta,
                             archived: false,
+                            parsed_offset,
+                            parsed_lines,
+                            new_recs_start: 0,
+                            head_prefix,
                         },
                     );
                 }
                 Err(e) => {
                     diag.failed_files += 1;
                     diag.status = "partial".into();
+                    if diag.issue_files.len() < 10 {
+                        diag.issue_files.push(format!("{key} (读取失败: {e})"));
+                    }
                     if diag.error.is_empty() {
                         diag.error = e;
                     }

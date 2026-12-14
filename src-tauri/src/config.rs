@@ -156,14 +156,18 @@ pub fn default_config_json() -> Value {
             { "id": "kimi-code", "tool": "Kimi Code", "root": "{home}\\.kimi-code\\sessions", "filter": "wire.jsonl", "parser": "kimi-code", "enabled": true, "optional": true, "useProjectIndex": true },
             { "id": "claude-code", "tool": "Claude Code", "root": "{home}\\.claude\\projects", "filter": "*.jsonl", "parser": "claude-jsonl", "enabled": true, "optional": true, "useProjectIndex": false },
             { "id": "codex", "tool": "Codex", "root": "{home}\\.codex\\sessions", "filter": "*.jsonl", "parser": "codex-jsonl", "enabled": true, "optional": true, "useProjectIndex": false },
-            { "id": "antigravity", "tool": "Antigravity", "root": "{home}\\.gemini\\antigravity\\brain", "filter": "transcript.jsonl", "parser": "antigravity-jsonl", "enabled": true, "optional": true, "useProjectIndex": false }
+            { "id": "antigravity", "tool": "Antigravity", "root": "{home}\\.gemini\\antigravity\\brain", "filter": "transcript.jsonl", "parser": "antigravity-jsonl", "enabled": true, "optional": true, "useProjectIndex": false },
+            { "id": "opencode", "tool": "OpenCode", "root": "{home}\\.local\\share\\opencode\\storage\\message", "filter": "*.json", "parser": "generic-json", "enabled": true, "optional": true, "useProjectIndex": false },
+            { "id": "gemini-cli", "tool": "Gemini CLI", "root": "{home}\\.gemini\\tmp", "filter": "*.json", "parser": "generic-json", "enabled": true, "optional": true, "useProjectIndex": false },
+            { "id": "cline", "tool": "Cline", "root": "{home}\\AppData\\Roaming\\Code\\User\\globalStorage\\saoudrizwan.claude-dev\\tasks", "filter": "ui_messages.json", "parser": "cline-json", "enabled": true, "optional": true, "useProjectIndex": false },
+            { "id": "roo-code", "tool": "Roo Code", "root": "{home}\\AppData\\Roaming\\Code\\User\\globalStorage\\rooveterinaryinc.roo-cline\\tasks", "filter": "ui_messages.json", "parser": "cline-json", "enabled": true, "optional": true, "useProjectIndex": false }
         ],
         "groups": [
             {
                 "id": "kimi",
                 "label": "Kimi",
                 "plan": "Kimi 会员 199 档",
-                "match": ["kimi-for-coding/", "kimi-code/", "9router/kimi-", "9router/k3", "9router/k2"],
+                "match": ["kimi-for-coding/", "kimi-code/", "kimi-", "moonshot-", "9router/kimi-", "9router/k3", "9router/k2"],
                 "quotaMonthlyTokens": 300000000,
                 "quotaKind": "subscription",
                 "warnFraction": 0.3333333333,
@@ -175,9 +179,16 @@ pub fn default_config_json() -> Value {
                 "pricing": {
                     "models": [
                         { "match": "k3.1-pro-highspeed", "input": 26.0, "output": 136.0, "cacheRead": 0.1944 },
+                        { "match": "kimi-for-coding-highspeed", "input": 26.0, "output": 136.0, "cacheRead": 0.0 },
                         { "match": "k3.1-pro", "input": 1.9437, "output": 10.1671, "cacheRead": 0.1944 },
+                        { "match": "k2.7-code-highspeed", "input": 1.9421, "output": 8.0673, "cacheRead": 0.3884 },
                         { "match": "k2.7-code", "input": 0.9711, "output": 4.0337, "cacheRead": 0.1942 },
-                        { "match": "k3", "input": 2.9879, "output": 14.9395, "cacheRead": 0.2988 }
+                        { "match": "kimi-k2", "input": 0.9711, "output": 4.0337, "cacheRead": 0.1942 },
+                        { "match": "k2.6", "input": 0.9711, "output": 4.0337, "cacheRead": 0.1643 },
+                        { "match": "k3", "input": 2.9879, "output": 14.9395, "cacheRead": 0.2988 },
+                        { "match": "moonshot-v1-128k", "input": 8.0, "output": 8.0 },
+                        { "match": "moonshot-v1-32k", "input": 3.0, "output": 3.0 },
+                        { "match": "moonshot-v1-8k", "input": 1.5, "output": 1.5 }
                     ],
                     "default": { "input": 1.94, "output": 10.16, "cacheRead": 0.194 }
                 }
@@ -186,7 +197,7 @@ pub fn default_config_json() -> Value {
                 "id": "antigravity",
                 "label": "Antigravity（Gemini）",
                 "plan": "Google Gemini API 按量估算",
-                "match": ["gemini-", "antigravity/"],
+                "match": ["gemini-", "antigravity/", "google/"],
                 "quotaMonthlyTokens": 0,
                 "quotaKind": "payg",
                 "trackCache": true,
@@ -194,9 +205,12 @@ pub fn default_config_json() -> Value {
                 "pricing": {
                     "models": [
                         { "match": "flash-lite", "input": 0.10, "output": 0.40, "cacheRead": 0.025 },
+                        { "match": "gemini-2.5-flash", "input": 0.30, "output": 2.50, "cacheRead": 0.075 },
                         { "match": "flash", "input": 0.30, "output": 2.50, "cacheRead": 0.075 },
                         { "match": "gemini-4-neon", "input": 1.25, "output": 10.0, "cacheRead": 0.3125 },
+                        { "match": "gemini-4-hydrogen", "input": 1.25, "output": 10.0, "cacheRead": 0.3125 },
                         { "match": "gemini-4-carbon", "input": 1.25, "output": 10.0, "cacheRead": 0.3125 },
+                        { "match": "gemini-2.5-pro", "input": 1.25, "output": 10.0, "cacheRead": 0.3125 },
                         { "match": "pro", "input": 1.25, "output": 10.0, "cacheRead": 0.3125 }
                     ],
                     "default": { "input": 1.25, "output": 10.0, "cacheRead": 0.3125 }
@@ -206,7 +220,7 @@ pub fn default_config_json() -> Value {
                 "id": "gpt",
                 "label": "GPT（OpenAI）",
                 "plan": "GPT 按量估算",
-                "match": ["gpt-", "openai/"],
+                "match": ["gpt-6.1-terra", "gpt-", "openai/", "chatgpt-", "codex-", "o1-", "/o1", "o3-", "/o3", "o4-", "/o4"],
                 "quotaMonthlyTokens": 0,
                 "quotaKind": "payg",
                 "trackCache": true,
@@ -214,16 +228,30 @@ pub fn default_config_json() -> Value {
                 "pricing": {
                     "models": [
                         { "match": "gpt-6.1-terra", "input": 1.0, "output": 5.0, "cacheRead": 0.05, "cacheWrite": 1.25 },
-                        { "match": "gpt-6-luna", "input": 0.10, "output": 0.50 }
+                        { "match": "gpt-6-luna", "input": 0.10, "output": 0.50 },
+                        { "match": "gpt-5-mini", "input": 0.25, "output": 2.0, "cacheRead": 0.025 },
+                        { "match": "gpt-5-nano", "input": 0.05, "output": 0.40, "cacheRead": 0.005 },
+                        { "match": "gpt-5", "input": 1.25, "output": 10.0, "cacheRead": 0.125 },
+                        { "match": "gpt-4.1-mini", "input": 0.40, "output": 1.60, "cacheRead": 0.10 },
+                        { "match": "gpt-4.1-nano", "input": 0.10, "output": 0.40, "cacheRead": 0.025 },
+                        { "match": "gpt-4.1", "input": 2.0, "output": 8.0, "cacheRead": 0.50 },
+                        { "match": "gpt-4o-mini", "input": 0.15, "output": 0.60, "cacheRead": 0.075 },
+                        { "match": "gpt-4o", "input": 2.50, "output": 10.0, "cacheRead": 1.25 },
+                        { "match": "o4-mini", "input": 1.10, "output": 4.40, "cacheRead": 0.275 },
+                        { "match": "o3-mini", "input": 1.10, "output": 4.40, "cacheRead": 0.55 },
+                        { "match": "o3-pro", "input": 20.0, "output": 80.0 },
+                        { "match": "o3", "input": 2.0, "output": 8.0, "cacheRead": 0.50 },
+                        { "match": "o1-mini", "input": 1.10, "output": 4.40, "cacheRead": 0.55 },
+                        { "match": "o1", "input": 15.0, "output": 60.0, "cacheRead": 7.50 }
                     ],
-                    "default": { "input": 1.0, "output": 5.0, "cacheRead": 0.10 }
+                    "default": { "input": 1.25, "output": 10.0, "cacheRead": 0.125 }
                 }
             },
             {
                 "id": "anthropic",
                 "label": "Anthropic（Claude）",
                 "plan": "Claude API 按量费率",
-                "match": ["claude-"],
+                "match": ["claude-haiku-5.5", "claude-", "anthropic/"],
                 "quotaMonthlyTokens": 0,
                 "quotaKind": "payg",
                 "trackCache": true,
@@ -231,9 +259,36 @@ pub fn default_config_json() -> Value {
                 "pricing": {
                     "models": [
                         { "match": "claude-haiku-5.5", "input": 0.10, "cacheRead": 0.01, "cacheWrite": 0.125, "output": 0.50 },
-                        { "match": "sonnet", "input": 3.0, "cacheRead": 0.30, "cacheWrite": 3.75, "output": 15.0 }
+                        { "match": "opus-4.5", "input": 5.0, "cacheRead": 0.50, "cacheWrite": 6.25, "output": 25.0 },
+                        { "match": "opus-4-5", "input": 5.0, "cacheRead": 0.50, "cacheWrite": 6.25, "output": 25.0 },
+                        { "match": "opus", "input": 15.0, "cacheRead": 1.50, "cacheWrite": 18.75, "output": 75.0 },
+                        { "match": "sonnet", "input": 3.0, "cacheRead": 0.30, "cacheWrite": 3.75, "output": 15.0 },
+                        { "match": "haiku", "input": 0.80, "cacheRead": 0.08, "cacheWrite": 1.0, "output": 4.0 }
                     ],
-                    "default": { "input": 3.0, "cacheRead": 0.30, "output": 15.0 }
+                    "default": { "input": 3.0, "cacheRead": 0.30, "cacheWrite": 3.75, "output": 15.0 }
+                }
+            },
+            {
+                "id": "zhipu",
+                "label": "智谱 GLM（Z.ai）",
+                "plan": "Z.ai 官方标准价按量费率",
+                "match": ["glm-5.3-flash", "glm-", "chatglm", "zhipu/"],
+                "quotaMonthlyTokens": 0,
+                "quotaKind": "payg",
+                "trackCache": true,
+                "currency": "USD",
+                "pricing": {
+                    "models": [
+                        { "match": "glm-5.3-flash", "input": 0.15, "cacheRead": 0.03, "output": 0.50 },
+                        { "match": "glm-4.5-air", "input": 0.20, "cacheRead": 0.04, "output": 1.10 },
+                        { "match": "glm-4.5", "input": 0.60, "cacheRead": 0.12, "output": 2.20 },
+                        { "match": "glm-4-plus", "input": 0.70, "cacheRead": 0.14, "output": 0.70 },
+                        { "match": "glm-4-air", "input": 0.10, "cacheRead": 0.02, "output": 0.10 },
+                        { "match": "glm-4-flash", "input": 0.01, "output": 0.01 },
+                        { "match": "glm-z1", "input": 0.50, "cacheRead": 0.10, "output": 2.0 },
+                        { "match": "glm-5", "input": 0.60, "cacheRead": 0.12, "output": 2.20 }
+                    ],
+                    "default": { "input": 0.50, "cacheRead": 0.10, "output": 2.0 }
                 }
             },
             {
@@ -251,6 +306,120 @@ pub fn default_config_json() -> Value {
                     "weekdaysOnly": true,
                     "peak": { "input": 0.30, "output": 1.20, "cacheRead": 0.006, "cacheWrite": 0.30 },
                     "offpeak": { "input": 0.15, "output": 0.60, "cacheRead": 0.003, "cacheWrite": 0.15 }
+                }
+            },
+            {
+                "id": "qwen",
+                "label": "通义千问（Qwen）",
+                "plan": "阿里云百炼 Qwen 按量估算",
+                "match": ["qwen", "qwq-", "tongyi/", "dashscope/"],
+                "quotaMonthlyTokens": 0,
+                "quotaKind": "payg",
+                "trackCache": true,
+                "currency": "CNY",
+                "pricing": {
+                    "models": [
+                        { "match": "qwen3-coder", "input": 4.0, "output": 16.0, "cacheRead": 0.80 },
+                        { "match": "qwen3-max", "input": 6.0, "output": 24.0, "cacheRead": 1.20 },
+                        { "match": "qwen-max", "input": 2.40, "output": 9.60, "cacheRead": 0.48 },
+                        { "match": "qwen-plus", "input": 0.80, "output": 2.0, "cacheRead": 0.16 },
+                        { "match": "qwen-turbo", "input": 0.30, "output": 0.60, "cacheRead": 0.06 },
+                        { "match": "qwen2.5-coder", "input": 2.0, "output": 6.0, "cacheRead": 0.40 },
+                        { "match": "qwq-32b", "input": 2.0, "output": 6.0 }
+                    ],
+                    "default": { "input": 1.20, "output": 4.0, "cacheRead": 0.24 }
+                }
+            },
+            {
+                "id": "minimax",
+                "label": "MiniMax",
+                "plan": "MiniMax 开放平台按量估算",
+                "match": ["minimax", "abab"],
+                "quotaMonthlyTokens": 0,
+                "quotaKind": "payg",
+                "trackCache": true,
+                "currency": "CNY",
+                "pricing": {
+                    "models": [
+                        { "match": "minimax-m2", "input": 2.10, "output": 8.40, "cacheRead": 0.21 },
+                        { "match": "minimax-m1", "input": 2.0, "output": 8.0, "cacheRead": 0.20 }
+                    ],
+                    "default": { "input": 2.0, "output": 8.0, "cacheRead": 0.20 }
+                }
+            },
+            {
+                "id": "doubao",
+                "label": "豆包（Doubao / Seed）",
+                "plan": "火山方舟按量估算",
+                "match": ["doubao-", "seed-", "bytedance/"],
+                "quotaMonthlyTokens": 0,
+                "quotaKind": "payg",
+                "trackCache": true,
+                "currency": "CNY",
+                "pricing": {
+                    "models": [
+                        { "match": "doubao-seed-code", "input": 1.20, "output": 8.0, "cacheRead": 0.24 },
+                        { "match": "doubao-1.5-pro", "input": 0.80, "output": 2.0, "cacheRead": 0.16 },
+                        { "match": "doubao-lite", "input": 0.30, "output": 0.60, "cacheRead": 0.06 }
+                    ],
+                    "default": { "input": 0.80, "output": 2.0, "cacheRead": 0.16 }
+                }
+            },
+            {
+                "id": "grok",
+                "label": "xAI（Grok）",
+                "plan": "xAI API 按量估算",
+                "match": ["grok-", "xai/"],
+                "quotaMonthlyTokens": 0,
+                "quotaKind": "payg",
+                "trackCache": true,
+                "currency": "USD",
+                "pricing": {
+                    "models": [
+                        { "match": "grok-4", "input": 3.0, "output": 15.0, "cacheRead": 0.75 },
+                        { "match": "grok-3-mini", "input": 0.30, "output": 0.50, "cacheRead": 0.075 },
+                        { "match": "grok-3", "input": 3.0, "output": 15.0, "cacheRead": 0.75 },
+                        { "match": "grok-code", "input": 0.20, "output": 1.50, "cacheRead": 0.02 }
+                    ],
+                    "default": { "input": 3.0, "output": 15.0, "cacheRead": 0.75 }
+                }
+            },
+            {
+                "id": "mistral",
+                "label": "Mistral / Codestral",
+                "plan": "Mistral API 按量估算",
+                "match": ["mistral", "codestral", "devstral"],
+                "quotaMonthlyTokens": 0,
+                "quotaKind": "payg",
+                "trackCache": false,
+                "currency": "USD",
+                "pricing": {
+                    "models": [
+                        { "match": "codestral", "input": 0.30, "output": 0.90 },
+                        { "match": "devstral", "input": 0.40, "output": 2.0 },
+                        { "match": "mistral-large", "input": 2.0, "output": 6.0 },
+                        { "match": "mistral-small", "input": 0.10, "output": 0.30 }
+                    ],
+                    "default": { "input": 0.40, "output": 2.0 }
+                }
+            },
+            {
+                "id": "llama",
+                "label": "Meta Llama",
+                "plan": "Llama 托管 API 按量估算",
+                "match": ["llama-", "meta-llama/"],
+                "quotaMonthlyTokens": 0,
+                "quotaKind": "payg",
+                "trackCache": false,
+                "currency": "USD",
+                "pricing": {
+                    "models": [
+                        { "match": "llama-4-maverick", "input": 0.20, "output": 0.60 },
+                        { "match": "llama-4-scout", "input": 0.10, "output": 0.30 },
+                        { "match": "llama-3.3-70b", "input": 0.40, "output": 0.80 },
+                        { "match": "llama-3.1-405b", "input": 2.0, "output": 2.0 }
+                    ],
+                    "default": { "input": 0.40, "output": 0.80 }
                 }
             }
         ],
