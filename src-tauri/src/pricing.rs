@@ -1,4 +1,4 @@
-use crate::config::{MonitorConfig, MonitorGroup, PriceRate};
+use crate::config::{ContextTier, MonitorConfig, MonitorGroup, PriceRate};
 use chrono::{Datelike, TimeZone, Timelike, Utc, Weekday};
 
 pub fn round_half_to_even(n: f64, digits: i32) -> f64 {
@@ -118,9 +118,78 @@ pub struct PricedRecord {
     pub first_cost_cny: f64,
     pub priced: bool,
     pub cache_saving_cny: f64,
+    /// `0` means standard base tier; `> 0` means context exceeded this threshold (e.g. `200_000`).
+    pub tier_threshold: i64,
 }
 
-pub fn calculate_pricing(
+pub fn format_tier_label(threshold: i64) -> String {
+    if threshold <= 0 {
+        String::new()
+    } else if threshold >= 1_000_000 {
+        format!(">{}M", threshold / 1_000_000)
+    } else if threshold >= 1_000 {
+        format!(">{}K", threshold / 1_000)
+    } else {
+        format!(">{threshold}")
+    }
+}
+
+fn pick_active_tier<'a>(rate: &'a PriceRate, context_tokens: i64) -> Option<&'a ContextTier> {
+    if rate.tiers.is_empty() || context_tokens <= 0 {
+        return None;
+    }
+    let mut best: Option<&'a ContextTier> = None;
+    for t in &rate.tiers {
+        if t.min_context_tokens > 0 && context_tokens > t.min_context_tokens {
+            if best.map(|b| t.min_context_tokens > b.min_context_tokens).unwrap_or(true) {
+                best = Some(t);
+            }
+        }
+    }
+    best
+}
+
+fn effective_cw_cost(
+    cache_write: i64,
+    cache_write_5m: i64,
+    cache_write_1h: i64,
+    rate_cw: f64,
+    rate_cw_5m: f64,
+    rate_cw_1h: f64,
+) -> f64 {
+    if cache_write_5m > 0 || cache_write_1h > 0 {
+        let r5 = if rate_cw_5m > 0.0 { rate_cw_5m } else { rate_cw };
+        let r1 = if rate_cw_1h > 0.0 {
+            rate_cw_1h
+        } else if rate_cw > 0.0 {
+            rate_cw * 1.6
+        } else {
+            0.0
+        };
+        let rem = (cache_write - cache_write_5m - cache_write_1h).max(0);
+        (cache_write_5m as f64 * r5) + (cache_write_1h as f64 * r1) + (rem as f64 * rate_cw)
+    } else {
+        cache_write as f64 * rate_cw
+    }
+}
+
+fn effective_output_cost(output: i64, reasoning: i64, rate_out: f64, rate_reason: f64) -> f64 {
+    if reasoning > 0 && rate_reason > 0.0 {
+        let visible = (output - reasoning).max(0);
+        (visible as f64 * rate_out) + (reasoning as f64 * rate_reason)
+    } else {
+        output as f64 * rate_out
+    }
+}
+
+/// Full v4 pricing engine supporting:
+/// - Tiered long-context pricing (`whole_turn` and `marginal` modes)
+/// - 5-minute / 1-hour cache write sub-rates
+/// - Reasoning/thinking token sub-rates
+/// - Time-of-day peak/offpeak pricing
+/// - Per-group balance calibration factor
+#[allow(clippy::too_many_arguments)]
+pub fn calculate_pricing_detailed(
     cfg: &MonitorConfig,
     group: &MonitorGroup,
     model: &str,
@@ -129,6 +198,9 @@ pub fn calculate_pricing(
     output: i64,
     cache_read: i64,
     cache_write: i64,
+    cache_write_5m: i64,
+    cache_write_1h: i64,
+    reasoning: i64,
 ) -> PricedRecord {
     let Some(resolved) = get_group_price(group, model) else {
         return PricedRecord {
@@ -138,6 +210,7 @@ pub fn calculate_pricing(
             first_cost_cny: 0.0,
             priced: false,
             cache_saving_cny: 0.0,
+            tier_threshold: 0,
         };
     };
     let Some(rate) = select_rate(group, &resolved, ts_ms) else {
@@ -148,21 +221,70 @@ pub fn calculate_pricing(
             first_cost_cny: 0.0,
             priced: false,
             cache_saving_cny: 0.0,
+            tier_threshold: 0,
         };
     };
-    let cost = ((input as f64 * rate.input)
-        + (cache_write as f64 * rate.cache_write)
-        + (cache_read as f64 * rate.cache_read)
-        + (output as f64 * rate.output))
-        / 1e6;
+
+    let ctx_tokens = input + cache_read + cache_write;
+    let active_tier = pick_active_tier(rate, ctx_tokens);
+    let tier_threshold = active_tier.map(|t| t.min_context_tokens).unwrap_or(0);
+
+    let (eff_in_rate, raw_cost) = if let Some(tier) = active_tier {
+        let t_in = if tier.input > 0.0 { tier.input } else { rate.input };
+        let t_out = if tier.output > 0.0 { tier.output } else { rate.output };
+        let t_cr = if tier.cache_read > 0.0 { tier.cache_read } else { rate.cache_read };
+        let t_cw = if tier.cache_write > 0.0 { tier.cache_write } else { rate.cache_write };
+        let t_cw5 = if tier.cache_write_5m > 0.0 { tier.cache_write_5m } else { rate.cache_write_5m };
+        let t_cw1 = if tier.cache_write_1h > 0.0 { tier.cache_write_1h } else { rate.cache_write_1h };
+        let t_rsn = if tier.reasoning > 0.0 { tier.reasoning } else { rate.reasoning };
+
+        if tier.mode.eq_ignore_ascii_case("marginal") && ctx_tokens > 0 {
+            let base_share = (tier.min_context_tokens as f64 / ctx_tokens as f64).clamp(0.0, 1.0);
+            let over_share = 1.0 - base_share;
+            let base_in_cost = (input as f64 * rate.input)
+                + (cache_read as f64 * rate.cache_read)
+                + effective_cw_cost(cache_write, cache_write_5m, cache_write_1h, rate.cache_write, rate.cache_write_5m, rate.cache_write_1h);
+            let over_in_cost = (input as f64 * t_in)
+                + (cache_read as f64 * t_cr)
+                + effective_cw_cost(cache_write, cache_write_5m, cache_write_1h, t_cw, t_cw5, t_cw1);
+            let out_cost = effective_output_cost(output, reasoning, t_out, t_rsn);
+            let blended_in_rate = rate.input * base_share + t_in * over_share;
+            (blended_in_rate, (base_in_cost * base_share + over_in_cost * over_share + out_cost) / 1e6)
+        } else {
+            // Default `whole_turn` (Anthropic / Gemini official behavior: entire turn uses high tier)
+            let c = ((input as f64 * t_in)
+                + effective_cw_cost(cache_write, cache_write_5m, cache_write_1h, t_cw, t_cw5, t_cw1)
+                + (cache_read as f64 * t_cr)
+                + effective_output_cost(output, reasoning, t_out, t_rsn))
+                / 1e6;
+            (t_in, c)
+        }
+    } else {
+        let c = ((input as f64 * rate.input)
+            + effective_cw_cost(cache_write, cache_write_5m, cache_write_1h, rate.cache_write, rate.cache_write_5m, rate.cache_write_1h)
+            + (cache_read as f64 * rate.cache_read)
+            + effective_output_cost(output, reasoning, rate.output, rate.reasoning))
+            / 1e6;
+        (rate.input, c)
+    };
+
+    let cal = if group.calibration_factor.is_finite() && group.calibration_factor > 0.0 {
+        group.calibration_factor
+    } else {
+        1.0
+    };
+    let cost = raw_cost * cal;
     let cny = if group.currency == "USD" {
         cost * cfg.usd_to_cny
     } else {
         cost
     };
+    let eff_cr_rate = active_tier
+        .map(|t| if t.cache_read > 0.0 { t.cache_read } else { rate.cache_read })
+        .unwrap_or(rate.cache_read);
     let mut cache_saving_cny = 0.0;
-    if cache_read > 0 && rate.input > rate.cache_read {
-        cache_saving_cny = (cache_read as f64 * (rate.input - rate.cache_read)) / 1e6;
+    if cache_read > 0 && eff_in_rate > eff_cr_rate {
+        cache_saving_cny = ((cache_read as f64 * (eff_in_rate - eff_cr_rate)) / 1e6) * cal;
         if group.currency == "USD" {
             cache_saving_cny *= cfg.usd_to_cny;
         }
@@ -174,5 +296,20 @@ pub fn calculate_pricing(
         first_cost_cny: cny,
         priced: true,
         cache_saving_cny,
+        tier_threshold,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn calculate_pricing(
+    cfg: &MonitorConfig,
+    group: &MonitorGroup,
+    model: &str,
+    ts_ms: i64,
+    input: i64,
+    output: i64,
+    cache_read: i64,
+    cache_write: i64,
+) -> PricedRecord {
+    calculate_pricing_detailed(cfg, group, model, ts_ms, input, output, cache_read, cache_write, 0, 0, 0)
 }

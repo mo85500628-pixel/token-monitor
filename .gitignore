@@ -12,6 +12,7 @@ monitor-config.json
 node_modules/
 src-tauri/target/
 TokenMonitor.exe
+tm.exe
 release/
 
 # Windows/editor noise

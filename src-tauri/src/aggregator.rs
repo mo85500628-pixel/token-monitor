@@ -1,7 +1,8 @@
-use crate::balance::BalanceSnapshot;
+use crate::balance::{BalanceCalibration, BalanceSnapshot};
 use crate::config::MonitorConfig;
 use crate::ledger::hash_record;
 use crate::pricing::{calculate_pricing, get_group_price, get_record_group, round1, round2, round4};
+use crate::quota::compute_quota_engine;
 use crate::sources::{SessionMetaEntry, SourceDiagnostic, UsageRecord};
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use serde_json::{json, Map, Value};
@@ -70,6 +71,7 @@ pub fn aggregate_snapshot(
     first_cost_map: &HashMap<String, f64>,
     router: Value,
     balances: &HashMap<String, BalanceSnapshot>,
+    calibrations: &HashMap<String, BalanceCalibration>,
 ) -> Value {
     let now = Local::now();
     let today_date = now.date_naive();
@@ -116,6 +118,7 @@ pub fn aggregate_snapshot(
     let mut cache_saving_cny = 0.0f64;
     let mut current_cost_cny = 0.0f64;
     let mut first_estimate_cny = 0.0f64;
+    let mut tiered_turn_count = 0i64;
 
     // Track latest turn overall and per-session latest turn for FinOps Context Stop-Loss
     let mut latest_turn: Option<(&UsageRecord, f64)> = None;
@@ -128,6 +131,9 @@ pub fn aggregate_snapshot(
         let track_cache = group.track_cache;
 
         let mut priced = calculate_pricing(cfg, group, &r.model, r.ts, r.input, r.output, r.cache_read, r.cache_write);
+        if priced.tier_threshold > 0 {
+            tiered_turn_count += 1;
+        }
         if cfg.pricing_history_mode == "preserve-first" {
             let h = hash_record(r);
             if let Some(&saved) = first_cost_map.get(&h) {
@@ -432,7 +438,11 @@ pub fn aggregate_snapshot(
         ]
     });
 
-    // Monthly Quota + Real Balances attached per provider!
+    // Multi-dimensional rolling quota & burn-rate engine
+    let quota_engine = compute_quota_engine(cfg, records, &record_costs, now.timestamp_millis());
+    let windows_by_provider = quota_engine.get("byProvider").and_then(|x| x.as_object());
+
+    // Monthly Quota + Real Balances + Rolling Windows + Calibration attached per provider!
     let cur_month = month_groups.get(&month);
     let mut providers = Vec::new();
     let mut total_used = 0i64;
@@ -467,6 +477,11 @@ pub fn aggregate_snapshot(
             None
         };
         let bal = balances.get(&g.id);
+        let cal = calibrations.get(&g.id);
+        let q_wins = windows_by_provider
+            .and_then(|m| m.get(&g.id))
+            .cloned()
+            .unwrap_or_else(|| json!([]));
         providers.push(json!({
             "id": g.id,
             "label": g.label,
@@ -484,7 +499,10 @@ pub fn aggregate_snapshot(
             "payback": payback,
             "memberFeeCny": g.member_fee_cny,
             "balanceProvider": g.balance_provider,
-            "balance": bal
+            "balance": bal,
+            "calibrationFactor": g.calibration_factor,
+            "balanceCalibration": cal,
+            "quotaWindows": q_wins
         }));
         total_used += used;
         if q > 0 {
@@ -553,9 +571,38 @@ pub fn aggregate_snapshot(
         "reasons": reasons
     });
 
+    // Enrich sessionMeta with tool, project & lastActive from records so every session is human-identifiable
+    let mut enriched_session_meta: HashMap<String, SessionMetaEntry> = session_meta.clone();
+    let mut sess_latest_ts: HashMap<&str, i64> = HashMap::new();
+    for r in records {
+        if r.session.is_empty() {
+            continue;
+        }
+        let e = enriched_session_meta.entry(r.session.clone()).or_default();
+        if e.tool.is_empty() && !r.tool.is_empty() {
+            e.tool = r.tool.clone();
+        }
+        if e.project.is_empty() && !r.project.is_empty() {
+            e.project = r.project.clone();
+        }
+        let prev_ts = sess_latest_ts.entry(r.session.as_str()).or_insert(0);
+        if r.ts > *prev_ts {
+            *prev_ts = r.ts;
+        }
+    }
+    for (sess, max_ts) in sess_latest_ts {
+        if let Some(e) = enriched_session_meta.get_mut(sess) {
+            if e.last_active.is_empty() && max_ts > 0 {
+                if let Some(dt) = chrono::TimeZone::timestamp_millis_opt(&Local, max_ts).single() {
+                    e.last_active = dt.format("%m-%d %H:%M").to_string();
+                }
+            }
+        }
+    }
+
     // Project insights & Anomaly sessions
     let project_insights = build_project_insights(records, &project_day_cost);
-    let anomaly_sessions = build_anomaly_sessions(records, cfg);
+    let anomaly_sessions = build_anomaly_sessions(records, cfg, &enriched_session_meta);
 
     // FinOps: Latest turn + Context Stop-Loss Alerts + Candidate Models for What-If Simulator
     let last_turn_json = latest_turn.map(|(r, cny)| {
@@ -598,7 +645,7 @@ pub fn aggregate_snapshot(
             } else {
                 "warning"
             };
-            let title = session_meta
+            let title = enriched_session_meta
                 .get(sess_id)
                 .map(|m| m.title.as_str())
                 .filter(|t| !t.is_empty())
@@ -791,13 +838,25 @@ pub fn aggregate_snapshot(
         "usdToCny": cfg.usd_to_cny,
         "costByGroup": cost_by_group,
         "diagnostics": {
-            "engine": "rust-native-v3",
+            "engine": "rust-native-v4",
             "sourceFiles": files_seen_count,
             "records": records.len(),
             "sources": diagnostics,
             "rebuiltFiles": rebuilt_files,
-            "reusedFiles": reused_files
+            "reusedFiles": reused_files,
+            "tieredTurnCount": tiered_turn_count
         },
+        "device": {
+            "id": cfg.device_id,
+            "name": cfg.device_name
+        },
+        "budgetRules": {
+            "dailyBudgetCny": cfg.anomaly.daily_budget_cny,
+            "projectBudgetCny": cfg.anomaly.project_budget_cny,
+            "sessionTokenLimit": cfg.anomaly.session_token_limit,
+            "contextWarnTokens": cfg.anomaly.context_warn_tokens
+        },
+        "quotaEngine": quota_engine,
         "byTool": by_tool_obj,
         "byModel": by_model_obj,
         "bySession": by_sess_obj,
@@ -821,7 +880,7 @@ pub fn aggregate_snapshot(
         "router": router,
         "projectInsights": project_insights,
         "anomalySessions": anomaly_sessions,
-        "sessionMeta": session_meta,
+        "sessionMeta": enriched_session_meta,
         "quality": quality,
         "finops": {
             "lastTurn": last_turn_json,
@@ -895,7 +954,11 @@ fn build_project_insights(
     out
 }
 
-fn build_anomaly_sessions(records: &[UsageRecord], cfg: &MonitorConfig) -> Vec<Value> {
+fn build_anomaly_sessions(
+    records: &[UsageRecord],
+    cfg: &MonitorConfig,
+    session_meta: &HashMap<String, SessionMetaEntry>,
+) -> Vec<Value> {
     struct SAcc<'a> {
         total: i64,
         requests: i64,
@@ -964,8 +1027,25 @@ fn build_anomaly_sessions(records: &[UsageRecord], cfg: &MonitorConfig) -> Vec<V
         } else {
             "warning"
         };
+        let meta = session_meta.get(sess);
+        let title = meta.map(|m| m.title.as_str()).unwrap_or("");
+        let project = meta
+            .map(|m| m.project.as_str())
+            .filter(|p| !p.is_empty())
+            .or_else(|| e.turns.last().map(|t| t.project.as_str()))
+            .unwrap_or("");
+        let tool = meta
+            .map(|m| m.tool.as_str())
+            .filter(|t| !t.is_empty())
+            .or_else(|| e.turns.last().map(|t| t.tool.as_str()))
+            .unwrap_or("");
+        let last_active = meta.map(|m| m.last_active.as_str()).unwrap_or("");
         out.push(json!({
             "session": sess,
+            "title": title,
+            "project": project,
+            "tool": tool,
+            "lastActive": last_active,
             "requests": e.requests,
             "totalTokens": e.total,
             "maxTokens": e.max_tokens,
@@ -1147,6 +1227,9 @@ pub fn export_json(snapshot: &Value, redact: bool) -> String {
         for item in arr {
             if let Some(s) = item.get("session").and_then(|x| x.as_str()).map(|x| format!("session-{}", short_hash(x))) {
                 item["session"] = json!(s);
+            }
+            if let Some(obj) = item.as_object_mut() {
+                obj.insert("title".into(), json!(""));
             }
         }
     }

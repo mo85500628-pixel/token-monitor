@@ -1,34 +1,59 @@
-# Token Monitor v3.0（纯 Rust 原生桌面版）
+# Token Monitor v5.1（纯 Rust 原生桌面 + FinOps 网关 + 外部告警 + X-Ray + AI Wrapped）
 
-基于 **Tauri v2 + 纯 Rust 原生扫描/计费引擎 + 内置 SQLite WAL + Windows DPAPI** 构建的零依赖单二进制 AI 编程工具 Token 用量、真实余额与 FinOps 省钱监控客户端。
-
----
-
-## v3.0 四大核心能力
-
-- **纯 Rust 零 Node 依赖单二进制架构（`TokenMonitor.exe`）**：
-  - 彻底移除运行时外部 `node.exe` 进程与 `127.0.0.1:8640` 端口依赖，前端通过 Tauri `invoke` IPC 与 `scan-updated` 原生事件总线毫秒级直连 Rust 内核。
-  - 内置 `rusqlite (bundled)` SQLite WAL 事件账本与 `notify` 递归文件监听，750ms 突发写入合并推送，零轮询。
-- **苹果 MenuBar 级桌面交互体验**：
-  - **无边框主面板（`1280×860`）**：深空暗色 / 浅色磨砂双外观、统一矢量窗口按钮、极细滚动条。
-  - **托盘快捷浮窗（`340×448`）**：左键点击系统托盘图标即在鼠标上方弹出实时额度、最近一轮消耗与省钱提醒，失焦自动收起。
-  - **桌面实时悬浮胶囊（`276×48`）**：透明置顶迷你胶囊，实时脉冲展示每一轮对话新增 Token、费用与缓存命中率，双击直达主面板。
-- **FinOps 省钱教练 & What-If 换模型沙盘**：
-  - **上下文膨胀止损预警**：当今日活跃会话单轮上下文超过阈值（默认 `120K`）且缓存命中率偏低或单轮高耗时，自动通过状态栏、胶囊与 Windows Toast 提醒执行 `/compact` 止损。
-  - **历史账本换模型沙盘**：基于本地 SQLite 真实请求回放，测算将 `≤ 16K / 32K / 64K` 轻中度请求平替至高性价比模型（如 Flash / DeepSeek / K2）可节省的精确金额与比例。
-- **本地估算 + 真实账户余额双轨对账**：
-  - 支持配置 **DeepSeek**、**OpenRouter**、**SiliconFlow（硅基流动）**、**Moonshot（Kimi）** 与 **NewAPI / OneAPI** 兼容接口的 API Key。
-  - 密钥通过 **Windows DPAPI (`CryptProtectData`)** 绑定当前系统账户加密存储于 `data/secrets.json`，绝不明文落盘。
-- **全量多源日志与自定义扩展**：
-  - 原生内置 `kimi-code`、`claude-jsonl`、`codex-jsonl`、`antigravity-jsonl`（含自动工作区项目归因）、`generic-jsonl` 五大解析器与 `9router` SQLite 直读，支持在「偏好设置」可视化增删自定义供应商、模型单价与本地日志目录。
+基于 **Tauri v2 + 纯 Rust 共享内核（双二进制 `TokenMonitor.exe` + `tm.exe`）+ SQLite WAL / FTS5 + Windows DPAPI + AES-256-GCM E2EE** 构建的零依赖 AI 编程全链路监控、主动控费网关、黑匣子归因、Git 真实 ROI、插件自动识别与多机同步套件。
 
 ---
 
-## 启动方式
+## v5.1 新增能力
 
-- 直接双击 **[TokenMonitor.exe](TokenMonitor.exe)** 即可运行（无需安装 Node.js 或任何运行时）。
-- 系统托盘：左键打开快捷浮窗，右键可打开主面板、切换桌面悬浮胶囊、立即扫描或退出程序。
-- 开机自启：可在应用内「偏好设置 → 开机自动启动」一键开关。
+- **FinOps 网关实用化升级（`gateway.rs` + 网关页）**：
+  - **多关键词模型分流（`modelMatch`）**：支持逗号分隔、大小写不敏感子串匹配，优先路由至匹配上游，未匹配时回退至通配上游。
+  - **上游一键连通性与延迟测速**：支持界面「测速」按钮与 `tm.exe gateway probe`，自动探测 OpenAI / Anthropic `/v1/models` 与 Gemini `/v1beta/models`，显示 RTT 延迟、可用模型数或鉴权错误。
+  - **预算梯度自动降级**：当日网关累计花费达到有效日预算阈值百分比（默认 `80%`）时，自动将匹配的主力模型改写为预设平替模型，并记录 `routeReason` 与估算节省金额 `savedCostCny`。
+  - **渠道与模型实测性能榜**：实时统计每个 `(upstream, model)` 的请求数、成功率、429/5xx 率、中位/P95 TTFT、平均 TPS、总 Token 与总花费。
+- **声明式插件内置预设与样本自动识别（`plugins.rs` + 插件面板）**：
+  - 内置 4 套开箱即用预设：**Aider**、**Continue.dev**、**LiteLLM**、**Cherry Studio**（支持 `tm.exe plugins --presets --json`）。
+  - **样本粘贴自动嗅探**：粘贴真实 JSONL 日志即可自动探测模型、输入/输出/缓存读写/推理 Token、时间戳、会话、项目、工作目录与耗时路径，并附带可选事件过滤规则与试运行预览。
+- **外部 Webhook 告警通知（`alerts.rs` + 偏好设置页）**：
+  - 原生支持**飞书**、**钉钉**、**企业微信**与**通用 JSON** 四类 Webhook 机器人。
+  - Webhook URL 通过系统密钥（Windows DPAPI）加密存储于 `data/alerts-config.json`，支持按告警类型开关（预算/异常预警、上下文膨胀止损、网关主动熔断）、签名冷却去重（默认 `300s`）与同步「发送测试消息」。
+- **测试验收与工程收尾**：
+  - `npm.cmd test` 已统一纳入 Node 回归、压测与前端/IPC/CLI 冒烟测试（`tests/smoke-test.cjs`）。
+  - 新增 `tm.exe` 的 `.gitignore` 忽略规则，版本号统一升级至 `5.1.0`。
+
+---
+
+## 核心能力全景（v3.0 ~ v5.0 延续）
+
+- **纯 Rust 零 Node 依赖双二进制架构（`TokenMonitor.exe` + `tm.exe`）**：桌面端无边框三窗口（主面板 `1280×860` / 托盘快捷浮窗 / 桌面悬浮胶囊）与轻量 CLI 共用同一套 Rust 内核与 SQLite WAL 账本，内置 `notify` 递归文件监听实现毫秒级增量刷新。
+- **本地 AI FinOps 网关（默认 `127.0.0.1:8641`）**：兼容 OpenAI / Anthropic / Gemini 协议，内置主动止损熔断器（单会话/日预算上限、60s 死循环拦截、上下文上限）、短请求自动降级与 429/5xx 自动故障转移。
+- **Agent 黑匣子（X-Ray 瀑布图）+ SQLite FTS5 全文检索 + Git 真实 ROI**：逐轮拆解工具/MCP 返回体积、Thinking Tokens 与返工循环；联动 `.git` 计算真实 ¥/Commit 与 ¥/100 行代码成本。
+- **AI-Native 闭环（MCP Server + Statusline + Hooks + 滚动配额）**：
+  - `tm.exe mcp`：标准 stdio JSON-RPC 2.0 MCP Server（6 大只读 FinOps/X-Ray 工具）。
+  - `tm.exe statusline`：`< 20ms` 响应，兼容 Claude Code `statusLine` 与终端提示。
+  - `tm.exe hook <post-tool|stop|prompt>`：捕获超胖工具输出、缓存断档与超预算提醒。
+  - 多维滚动配额（5h / 7d / 自然月）预测燃尽率 ETA 与回本倍率。
+- **AI Coding Wrapped 分享战报**：支持周/月/年/全周期 3x 超清海报渲染、4 套主题与脱敏导出（`tm.exe wrapped --period month --redact`）。
+- **高精度阶梯计费 + 在线费率同步 + WSL2 发现 + E2EE 多机同步**：支持长上下文分段阶梯价、`🔒` 单价锁定与一键回滚，自动探测 `\\wsl.localhost` 日志目录，基于 Gzip + PBKDF2-HMAC-SHA256 + AES-256-GCM 的零后端多机账本同步。
+- **全量多源日志与真实余额对账**：支持 Kimi Code、Claude Code、Codex、Antigravity、OpenCode、Gemini CLI、Cline、Roo Code 与 9router SQLite，DPAPI 加密存储 DeepSeek / OpenRouter / SiliconFlow / Moonshot / NewAPI 余额密钥。
+
+---
+
+## 启动与 CLI 常用命令
+
+- 直接双击 **[TokenMonitor.exe](TokenMonitor.exe)** 即可运行（无需 Node.js）。
+- 伴随 CLI 工具 **`tm.exe`**：
+
+```powershell
+.\tm.exe --version --json
+.\tm.exe status --json
+.\tm.exe quota --json
+.\tm.exe gateway status
+.\tm.exe gateway probe
+.\tm.exe plugins --presets --json
+.\tm.exe wrapped --period month --redact
+.\tm.exe xray --json
+```
 
 ---
 
@@ -36,38 +61,33 @@
 
 ```text
 token-monitor/
-├── TokenMonitor.exe           # 纯 Rust 单二进制无边框原生桌面端（双击即用）
+├── TokenMonitor.exe           # 纯 Rust 单二进制无边框原生桌面端（已忽略）
+├── tm.exe                     # 纯 Rust 伴随命令行工具（已忽略）
 ├── monitor-config.json        # 数据源、供应商分组、费率与预警阈值配置
-├── README.md                  # 项目说明
-├── package.json               # 自动化测试与构建脚本
-├── app/                       # 嵌入式前端视图（monitor-ui.html / popover.html / hud.html）
-├── data/                      # 运行时数据（SQLite 账本、DPAPI 密文、UI 状态、快照、历史、备注）
-├── src-tauri/                 # Rust 核心引擎（config/pricing/sources/ledger/aggregator/balance/main）
-├── src/                       # 兼容回归测试基准套件（运行时不再依赖）
-├── docs/                      # 架构文档
-└── tests/                     # 回归与并发压测套件
+├── package.json               # 测试与 Tauri 构建脚本
+├── app/                       # 模块化前端视图（monitor-ui.html / js/ / styles/ / popover.html / hud.html）
+├── data/                      # 运行时数据（SQLite 账本、DPAPI 密文、网关/告警配置、快照）
+├── src-tauri/                 # Rust 核心引擎（alerts/gateway/plugins/wrapped/xray/git_roi/sync/mcp...）
+├── src/                       # Node 回归与并发压测基准套件
+├── docs/                      # 设计与架构文档
+└── tests/                     # Node 回归、压测与前端/IPC/CLI 冒烟测试
 ```
 
 ---
 
-## 开发与压测
+## 开发、测试与编译
 
 ```powershell
-# 1. 运行 Rust 单元测试与 10,000 条日志 + FinOps 沙盘基准压测
-cd src-tauri
-cargo test --release -- --nocapture
+# 1. 运行 Rust 全量单元测试（含 v5.1 网关/嗅探器/Webhook 测试）
+cargo test --manifest-path src-tauri/Cargo.toml --release -- --nocapture
 
-# 2. 运行回归测试套件
-cd ..
+# 2. 运行 Node 回归 + 并发压测 + 前端/IPC/CLI 冒烟测试
 npm.cmd test
 
-# 3. 编译单二进制桌面端
-npm.cmd run desktop:build -- --no-bundle
-```
+# 3. 编译发布版双二进制
+cargo build --manifest-path src-tauri/Cargo.toml --release --bin tm --no-default-features
+Copy-Item src-tauri\target\release\tm.exe tm.exe -Force
 
-## 新增特性（v3.0 持续增强）
-- **多源自动识别（8 大默认数据源）**：支持 Kimi Code（v2 `projects.json` 工作区项目归因）、Claude Code、Codex、Antigravity（智能工作区归因）、OpenCode、Gemini CLI、Cline、Roo Code。
-- **7/30 天周期复盘与 Markdown 报告**：按 `preserve-first` 同口径统计周期花费、请求数、缓存省额、Top 3 模型与项目，支持一键复制 Markdown。
-- **费率导入 / 导出 & 模型库一键合并**：支持导出纯净费率 JSON 分享、导入同步，以及老配置无损合并最新默认模型库与未分类模型一键归类。
-- **同能力模型平替与预算提醒**：按「旗舰档 / 均衡档 / 轻量档」同级对比，支持项目与会话粒度预算阈值提醒及真实余额偏差校准。
-- **增量安全扫描与重建索引**：「立即扫描」与托盘「立即扫描刷新」统一走增量字节 offset 续读（带文件头前缀与同大小改写校验），「数据质量健康度」内提供「重建索引」全量重解析入口。
+cargo build --manifest-path src-tauri/Cargo.toml --release --bin token-monitor-desktop
+Copy-Item src-tauri\target\release\token-monitor-desktop.exe TokenMonitor.exe -Force
+```

@@ -227,14 +227,18 @@ function render(d) {
     document.getElementById('turnDelta').textContent = `+${fmtTok(lt.tokens)} · ¥${Number(lt.costCny).toFixed(2)}`;
   }
 
-  const provs = (d.quota?.providers || []).filter(p => p.used > 0 || p.quota > 0 || p.balance?.available).slice(0, 4);
+  const provs = (d.quota?.providers || []).filter(p => p.used > 0 || p.quota > 0 || (p.quotaWindows && p.quotaWindows.length > 0) || p.balance?.available).slice(0, 4);
   document.getElementById('provList').innerHTML = provs.map(p => {
     const balTxt = p.balance?.available ? `余额 ¥${Number(p.balance.balanceCny).toFixed(2)}` : `${fmtTok(p.used)} Tokens`;
-    const pct = p.quota > 0 ? Math.min(100, p.usedPercent || 0) : 100;
+    const rollWin = (p.quotaWindows || []).find(w => w.kind !== 'calendar_month') || (p.quotaWindows || [])[0];
+    const pct = rollWin ? Math.min(100, rollWin.usedPercent || 0) : (p.quota > 0 ? Math.min(100, p.usedPercent || 0) : 100);
+    const rightTxt = rollWin
+      ? `${rollWin.label} ${rollWin.usedPercent}%${rollWin.etaMinutes != null ? ' · ' + rollWin.etaText.replace('后触顶', '') : ''}`
+      : (p.quota > 0 ? `额度 ${p.usedPercent}%` : `${p.requests} 次`);
     return `<div class="prov-row num">
       <div class="prov-top"><span>${esc(p.label)}</span><span>¥${Number(p.costCny || 0).toFixed(2)}</span></div>
-      ${p.quota > 0 ? `<div class="track"><i style="width:${pct}%"></i></div>` : ''}
-      <div class="prov-sub"><span>${balTxt}</span><span>${p.quota > 0 ? `额度 ${p.usedPercent}%` : `${p.requests} 次`}</span></div>
+      ${(rollWin || p.quota > 0) ? `<div class="track"><i style="width:${pct}%"></i></div>` : ''}
+      <div class="prov-sub"><span>${balTxt}</span><span>${esc(rightTxt)}</span></div>
     </div>`;
   }).join('');
 }

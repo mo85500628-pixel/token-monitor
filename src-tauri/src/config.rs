@@ -4,7 +4,30 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextTier {
+    #[serde(default)]
+    pub min_context_tokens: i64,
+    #[serde(default)]
+    pub mode: String, // "whole_turn" (default) | "marginal"
+    #[serde(default)]
+    pub input: f64,
+    #[serde(default)]
+    pub output: f64,
+    #[serde(default)]
+    pub cache_read: f64,
+    #[serde(default)]
+    pub cache_write: f64,
+    #[serde(default)]
+    pub cache_write_5m: f64,
+    #[serde(default)]
+    pub cache_write_1h: f64,
+    #[serde(default)]
+    pub reasoning: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct PriceRate {
     #[serde(default)]
@@ -17,6 +40,35 @@ pub struct PriceRate {
     pub cache_read: f64,
     #[serde(default)]
     pub cache_write: f64,
+    #[serde(default)]
+    pub cache_write_5m: f64,
+    #[serde(default)]
+    pub cache_write_1h: f64,
+    #[serde(default)]
+    pub reasoning: f64,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub tiers: Vec<ContextTier>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaWindowDef {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub kind: String, // "rolling_hours" | "rolling_days" | "calendar_month"
+    #[serde(default)]
+    pub window_value: i64,
+    #[serde(default)]
+    pub metric: String, // "tokens" | "requests" | "cost_cny" | "cost_usd"
+    #[serde(default)]
+    pub limit: f64,
+    #[serde(default)]
+    pub warn_fraction: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,6 +105,10 @@ pub struct MonitorGroup {
     pub balance_provider: String,
     #[serde(default)]
     pub balance_base_url: String,
+    #[serde(default)]
+    pub quota_windows: Vec<QuotaWindowDef>,
+    #[serde(default)]
+    pub calibration_factor: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,10 +136,15 @@ pub struct AnomalySettings {
     pub daily_budget_cny: f64,
     pub notify: bool,
     pub context_warn_tokens: i64,
+    #[serde(default)]
+    pub project_budget_cny: f64,
+    #[serde(default)]
+    pub session_token_limit: i64,
 }
 
 #[derive(Debug, Clone)]
 pub struct MonitorConfig {
+    pub app_dir: PathBuf,
     pub raw: Value,
     pub usd_to_cny: f64,
     pub primary_group_id: String,
@@ -93,11 +154,47 @@ pub struct MonitorConfig {
     pub pricing_fingerprint: String,
     pub pricing_history_mode: String,
     pub source_watch_enabled: bool,
+    pub device_id: String,
+    pub device_name: String,
+    pub pricing_sync_source: String,
+    pub pricing_sync_custom_url: String,
     pub anomaly: AnomalySettings,
     pub sources: Vec<SourceDef>,
     pub provider_plugins: Value,
     pub groups: Vec<MonitorGroup>,
     pub fallback_group: MonitorGroup,
+}
+
+pub fn ensure_device_identity(data_dir: &Path) -> (String, String) {
+    let dev_file = data_dir.join("device.json");
+    if let Ok(txt) = fs::read_to_string(&dev_file) {
+        if let Ok(v) = serde_json::from_str::<Value>(txt.trim_start_matches('\u{feff}')) {
+            let id = v.get("deviceId").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+            let name = v.get("deviceName").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+            if !id.is_empty() {
+                let fallback_name = if name.is_empty() { default_hostname() } else { name };
+                return (id, fallback_name);
+            }
+        }
+    }
+    let name = default_hostname();
+    let mut h = Sha256::new();
+    h.update(name.as_bytes());
+    h.update(home_dir().to_string_lossy().as_bytes());
+    let now_ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    h.update(now_ns.to_le_bytes());
+    let id = format!("dev-{}", &hex::encode(h.finalize())[..12]);
+    let _ = write_json_atomic(&dev_file, &json!({ "deviceId": id, "deviceName": name }));
+    (id, name)
+}
+
+fn default_hostname() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "Local-PC".into())
 }
 
 pub fn home_dir() -> PathBuf {
@@ -144,13 +241,15 @@ pub fn default_config_json() -> Value {
                 "criticalRatio": 4.0,
                 "burstTokens": 0,
                 "dailyBudgetCny": 0,
-                "contextWarnTokens": 120000,
+                "contextWarnTokens": 250000,
+                "projectBudgetCny": 0,
+                "sessionTokenLimit": 0,
                 "notify": true
             }
         },
         "priceEffectiveFrom": "2026-10-31",
         "priceUpdatedAt": "2026-10-31",
-        "pricingVersion": "v3.0 默认基线费率",
+        "pricingVersion": "v4.0 默认阶梯基线费率",
         "primaryGroupId": "kimi",
         "sources": [
             { "id": "kimi-code", "tool": "Kimi Code", "root": "{home}\\.kimi-code\\sessions", "filter": "wire.jsonl", "parser": "kimi-code", "enabled": true, "optional": true, "useProjectIndex": true },
@@ -207,11 +306,11 @@ pub fn default_config_json() -> Value {
                         { "match": "flash-lite", "input": 0.10, "output": 0.40, "cacheRead": 0.025 },
                         { "match": "gemini-2.5-flash", "input": 0.30, "output": 2.50, "cacheRead": 0.075 },
                         { "match": "flash", "input": 0.30, "output": 2.50, "cacheRead": 0.075 },
-                        { "match": "gemini-4-neon", "input": 1.25, "output": 10.0, "cacheRead": 0.3125 },
-                        { "match": "gemini-4-hydrogen", "input": 1.25, "output": 10.0, "cacheRead": 0.3125 },
-                        { "match": "gemini-4-carbon", "input": 1.25, "output": 10.0, "cacheRead": 0.3125 },
-                        { "match": "gemini-2.5-pro", "input": 1.25, "output": 10.0, "cacheRead": 0.3125 },
-                        { "match": "pro", "input": 1.25, "output": 10.0, "cacheRead": 0.3125 }
+                        { "match": "gemini-4-neon", "input": 1.25, "output": 10.0, "cacheRead": 0.3125, "tiers": [{ "minContextTokens": 200000, "mode": "whole_turn", "input": 2.50, "output": 15.0, "cacheRead": 0.625 }] },
+                        { "match": "gemini-4-hydrogen", "input": 1.25, "output": 10.0, "cacheRead": 0.3125, "tiers": [{ "minContextTokens": 200000, "mode": "whole_turn", "input": 2.50, "output": 15.0, "cacheRead": 0.625 }] },
+                        { "match": "gemini-4-carbon", "input": 1.25, "output": 10.0, "cacheRead": 0.3125, "tiers": [{ "minContextTokens": 200000, "mode": "whole_turn", "input": 2.50, "output": 15.0, "cacheRead": 0.625 }] },
+                        { "match": "gemini-2.5-pro", "input": 1.25, "output": 10.0, "cacheRead": 0.3125, "tiers": [{ "minContextTokens": 200000, "mode": "whole_turn", "input": 2.50, "output": 15.0, "cacheRead": 0.625 }] },
+                        { "match": "pro", "input": 1.25, "output": 10.0, "cacheRead": 0.3125, "tiers": [{ "minContextTokens": 200000, "mode": "whole_turn", "input": 2.50, "output": 15.0, "cacheRead": 0.625 }] }
                     ],
                     "default": { "input": 1.25, "output": 10.0, "cacheRead": 0.3125 }
                 }
@@ -258,11 +357,11 @@ pub fn default_config_json() -> Value {
                 "currency": "USD",
                 "pricing": {
                     "models": [
-                        { "match": "claude-haiku-5.5", "input": 0.10, "cacheRead": 0.01, "cacheWrite": 0.125, "output": 0.50 },
-                        { "match": "opus-4.5", "input": 5.0, "cacheRead": 0.50, "cacheWrite": 6.25, "output": 25.0 },
-                        { "match": "opus-4-5", "input": 5.0, "cacheRead": 0.50, "cacheWrite": 6.25, "output": 25.0 },
-                        { "match": "opus", "input": 15.0, "cacheRead": 1.50, "cacheWrite": 18.75, "output": 75.0 },
-                        { "match": "sonnet", "input": 3.0, "cacheRead": 0.30, "cacheWrite": 3.75, "output": 15.0 },
+                        { "match": "claude-haiku-5.5", "input": 0.10, "cacheRead": 0.01, "cacheWrite": 0.125, "cacheWrite5m": 0.125, "cacheWrite1h": 0.20, "output": 0.50, "tiers": [{ "minContextTokens": 100000, "mode": "whole_turn", "input": 0.20, "output": 1.0, "cacheRead": 0.02, "cacheWrite": 0.25 }] },
+                        { "match": "opus-4.5", "input": 5.0, "cacheRead": 0.50, "cacheWrite": 6.25, "cacheWrite5m": 6.25, "cacheWrite1h": 10.0, "output": 25.0 },
+                        { "match": "opus-4-5", "input": 5.0, "cacheRead": 0.50, "cacheWrite": 6.25, "cacheWrite5m": 6.25, "cacheWrite1h": 10.0, "output": 25.0 },
+                        { "match": "opus", "input": 15.0, "cacheRead": 1.50, "cacheWrite": 18.75, "cacheWrite5m": 18.75, "cacheWrite1h": 30.0, "output": 75.0 },
+                        { "match": "sonnet", "input": 3.0, "cacheRead": 0.30, "cacheWrite": 3.75, "cacheWrite5m": 3.75, "cacheWrite1h": 6.0, "output": 15.0, "tiers": [{ "minContextTokens": 200000, "mode": "whole_turn", "input": 6.0, "output": 22.5, "cacheRead": 0.60, "cacheWrite": 7.50, "cacheWrite5m": 7.50, "cacheWrite1h": 12.0 }] },
                         { "match": "haiku", "input": 0.80, "cacheRead": 0.08, "cacheWrite": 1.0, "output": 4.0 }
                     ],
                     "default": { "input": 3.0, "cacheRead": 0.30, "cacheWrite": 3.75, "output": 15.0 }
@@ -436,16 +535,88 @@ pub fn default_config_json() -> Value {
     })
 }
 
+fn parse_tier(v: &Value) -> Option<ContextTier> {
+    if !v.is_object() {
+        return None;
+    }
+    let min_ctx = v.get("minContextTokens").and_then(|x| x.as_i64()).unwrap_or(0);
+    if min_ctx <= 0 {
+        return None;
+    }
+    Some(ContextTier {
+        min_context_tokens: min_ctx,
+        mode: v
+            .get("mode")
+            .and_then(|x| x.as_str())
+            .unwrap_or("whole_turn")
+            .to_string(),
+        input: v.get("input").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        output: v.get("output").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        cache_read: v.get("cacheRead").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        cache_write: v.get("cacheWrite").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        cache_write_5m: v.get("cacheWrite5m").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        cache_write_1h: v.get("cacheWrite1h").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        reasoning: v.get("reasoning").and_then(|x| x.as_f64()).unwrap_or(0.0),
+    })
+}
+
 fn parse_rate(v: &Value) -> Option<PriceRate> {
     if !v.is_object() {
         return None;
     }
+    let tiers = v
+        .get("tiers")
+        .and_then(|x| x.as_array())
+        .map(|arr| arr.iter().filter_map(parse_tier).collect())
+        .unwrap_or_default();
     Some(PriceRate {
         match_key: v.get("match").and_then(|x| x.as_str()).unwrap_or("").to_string(),
         input: v.get("input").and_then(|x| x.as_f64()).unwrap_or(0.0),
         output: v.get("output").and_then(|x| x.as_f64()).unwrap_or(0.0),
         cache_read: v.get("cacheRead").and_then(|x| x.as_f64()).unwrap_or(0.0),
         cache_write: v.get("cacheWrite").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        cache_write_5m: v.get("cacheWrite5m").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        cache_write_1h: v.get("cacheWrite1h").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        reasoning: v.get("reasoning").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        pinned: v.get("pinned").and_then(|x| x.as_bool()).unwrap_or(false),
+        tiers,
+    })
+}
+
+fn parse_quota_window(v: &Value, idx: usize) -> Option<QuotaWindowDef> {
+    if !v.is_object() {
+        return None;
+    }
+    let limit = v.get("limit").and_then(|x| x.as_f64()).unwrap_or(0.0);
+    if limit <= 0.0 {
+        return None;
+    }
+    let kind = v
+        .get("kind")
+        .and_then(|x| x.as_str())
+        .unwrap_or("rolling_hours")
+        .to_string();
+    let window_value = v
+        .get("windowValue")
+        .and_then(|x| x.as_i64())
+        .unwrap_or(if kind == "rolling_days" { 7 } else if kind == "calendar_month" { 1 } else { 5 });
+    Some(QuotaWindowDef {
+        id: v
+            .get("id")
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("win-{idx}")),
+        label: v.get("label").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        kind,
+        window_value,
+        metric: v
+            .get("metric")
+            .and_then(|x| x.as_str())
+            .unwrap_or("tokens")
+            .to_string(),
+        limit,
+        warn_fraction: v.get("warnFraction").and_then(|x| x.as_f64()).unwrap_or(0.8),
     })
 }
 
@@ -513,6 +684,21 @@ fn parse_group(v: &Value, is_fallback: bool) -> MonitorGroup {
         .and_then(|x| x.as_str())
         .unwrap_or("")
         .to_string();
+    let quota_windows: Vec<QuotaWindowDef> = v
+        .get("quotaWindows")
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .enumerate()
+                .filter_map(|(i, w)| parse_quota_window(w, i))
+                .collect()
+        })
+        .unwrap_or_default();
+    let calibration_factor = v
+        .get("calibrationFactor")
+        .and_then(|x| x.as_f64())
+        .filter(|f| f.is_finite() && *f > 0.0)
+        .unwrap_or(1.0);
 
     let p = v.get("pricing").cloned().unwrap_or(Value::Null);
     let models = p
@@ -561,6 +747,8 @@ fn parse_group(v: &Value, is_fallback: bool) -> MonitorGroup {
         },
         balance_provider,
         balance_base_url,
+        quota_windows,
+        calibration_factor,
     }
 }
 
@@ -643,8 +831,33 @@ pub fn load_monitor_config(config_path: &Path, app_dir: &Path) -> Result<Monitor
         .to_string();
 
     let provider_plugins = raw.get("providerPlugins").cloned().unwrap_or_else(|| json!([]));
+    let data_dir = app_dir.join("data");
+    let (default_dev_id, default_dev_name) = ensure_device_identity(&data_dir);
+    let device_id = runtime
+        .get("deviceId")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string())
+        .unwrap_or(default_dev_id);
+    let device_name = runtime
+        .get("deviceName")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string())
+        .unwrap_or(default_dev_name);
+    let pricing_sync_source = runtime
+        .get("pricingSyncSource")
+        .and_then(|x| x.as_str())
+        .unwrap_or("openrouter")
+        .to_string();
+    let pricing_sync_custom_url = runtime
+        .get("pricingSyncCustomUrl")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
 
     Ok(MonitorConfig {
+        app_dir: app_dir.to_path_buf(),
         usd_to_cny: raw.get("usdToCny").and_then(|x| x.as_f64()).unwrap_or(7.1),
         primary_group_id,
         price_updated_at,
@@ -660,6 +873,10 @@ pub fn load_monitor_config(config_path: &Path, app_dir: &Path) -> Result<Monitor
             .get("sourceChangeWatchEnabled")
             .and_then(|x| x.as_bool())
             .unwrap_or(true),
+        device_id,
+        device_name,
+        pricing_sync_source,
+        pricing_sync_custom_url,
         anomaly: AnomalySettings {
             enabled: anom.get("enabled").and_then(|x| x.as_bool()).unwrap_or(true),
             window_days: anom.get("windowDays").and_then(|x| x.as_u64()).unwrap_or(14) as usize,
@@ -668,7 +885,9 @@ pub fn load_monitor_config(config_path: &Path, app_dir: &Path) -> Result<Monitor
             burst_tokens: anom.get("burstTokens").and_then(|x| x.as_i64()).unwrap_or(0),
             daily_budget_cny: anom.get("dailyBudgetCny").and_then(|x| x.as_f64()).unwrap_or(0.0),
             notify: anom.get("notify").and_then(|x| x.as_bool()).unwrap_or(true),
-            context_warn_tokens: anom.get("contextWarnTokens").and_then(|x| x.as_i64()).unwrap_or(120_000),
+            context_warn_tokens: anom.get("contextWarnTokens").and_then(|x| x.as_i64()).unwrap_or(250_000),
+            project_budget_cny: anom.get("projectBudgetCny").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            session_token_limit: anom.get("sessionTokenLimit").and_then(|x| x.as_i64()).unwrap_or(0),
         },
         sources,
         provider_plugins,

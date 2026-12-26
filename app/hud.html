@@ -121,12 +121,12 @@ function render(d) {
   document.getElementById('r1').textContent = `今日 ¥${cost} · ${tok}`;
 
   const alerts = d.finops?.contextAlerts || [];
+  const quotaAlerts = d.quotaEngine?.alerts || [];
   const lt = d.finops?.lastTurn;
   let budgetWarn = '';
   try {
-    const br = JSON.parse(localStorage.getItem('tm-budget-rules') || '{}');
-    const pLimit = Number(br.projectBudgetCny || 0);
-    const sLimit = Number(br.sessionTokenLimit || 0);
+    const pLimit = Number(d.budgetRules?.projectBudgetCny || 0);
+    const sLimit = Number(d.budgetRules?.sessionTokenLimit || 0);
     const overProj = pLimit > 0 ? (d.projectInsights || []).find(p => (p.costCny || 0) >= pLimit) : null;
     const maxSess = d.maxSessionTokens ?? Math.max(0, ...Object.values(d.bySession || {}).map(s => s.totalTokens || 0));
     if (overProj) budgetWarn = `⚠️ ${overProj.name} 超预算 ¥${Number(overProj.costCny).toFixed(0)}`;
@@ -136,6 +136,10 @@ function render(d) {
   if (budgetWarn) {
     cap.classList.add('warn');
     document.getElementById('r2').textContent = budgetWarn;
+  } else if (quotaAlerts.length > 0 && (quotaAlerts[0].status === 'exceeded' || quotaAlerts[0].status === 'critical')) {
+    const qa = quotaAlerts[0];
+    cap.classList.add('warn');
+    document.getElementById('r2').textContent = `⏱ ${qa.label} ${qa.windowLabel} ${qa.usedPercent}% · ${qa.etaText}`;
   } else if (alerts.length > 0) {
     const a = alerts[0];
     cap.classList.add('warn');

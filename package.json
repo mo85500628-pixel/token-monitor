@@ -1,13 +1,14 @@
 {
   "name": "token-monitor",
-  "version": "3.0.0",
+  "version": "5.1.0",
   "private": true,
-  "description": "Pure-Rust native desktop AI coding Token & FinOps monitor (Tauri v2 + bundled SQLite WAL + DPAPI)",
+  "description": "Pure-Rust native desktop & AI-Native FinOps monitor (Tauri v2 + Smart FinOps Gateway + Webhook Alerts + SQLite WAL/FTS5 + X-Ray + Git ROI + Declarative Plugins + AI Wrapped)",
   "scripts": {
     "start": "node src/server.mjs --port 8640 --idle-exit 0",
     "test:node": "node --test tests/node-scanner.cjs tests/node-server.cjs tests/node-desktop.cjs",
+    "test:smoke": "node --test tests/smoke-test.cjs",
     "stress": "node --test tests/node-stress.cjs",
-    "test": "node --test tests/node-scanner.cjs tests/node-server.cjs tests/node-desktop.cjs tests/node-stress.cjs",
+    "test": "node --test tests/node-scanner.cjs tests/node-server.cjs tests/node-desktop.cjs tests/node-stress.cjs tests/smoke-test.cjs",
     "desktop:dev": "tauri dev",
     "desktop:build": "tauri build"
   },

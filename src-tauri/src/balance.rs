@@ -21,101 +21,7 @@ pub struct BalanceSnapshot {
     pub error: String,
 }
 
-#[cfg(target_os = "windows")]
-mod dpapi {
-    use std::ptr::{null, null_mut};
-    use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Cryptography::{
-        CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
-    };
-
-    pub fn encrypt(plain: &str) -> Result<String, String> {
-        let mut bytes = plain.as_bytes().to_vec();
-        if bytes.is_empty() {
-            return Ok(String::new());
-        }
-        let in_blob = CRYPT_INTEGER_BLOB {
-            cbData: bytes.len() as u32,
-            pbData: bytes.as_mut_ptr(),
-        };
-        let mut out_blob = CRYPT_INTEGER_BLOB {
-            cbData: 0,
-            pbData: null_mut(),
-        };
-        let ok = unsafe {
-            CryptProtectData(
-                &in_blob,
-                null(),
-                null(),
-                null_mut(),
-                null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut out_blob,
-            )
-        };
-        if ok == 0 || out_blob.pbData.is_null() {
-            return Err("DPAPI 加密失败".into());
-        }
-        let slice = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) };
-        let encoded = format!("dpapi:{}", hex::encode(slice));
-        unsafe {
-            LocalFree(out_blob.pbData as _);
-        }
-        Ok(encoded)
-    }
-
-    pub fn decrypt(cipher: &str) -> Result<String, String> {
-        let Some(hex_part) = cipher.strip_prefix("dpapi:") else {
-            return Err("密文格式无效".into());
-        };
-        let mut raw = hex::decode(hex_part).map_err(|e| e.to_string())?;
-        if raw.is_empty() {
-            return Ok(String::new());
-        }
-        let in_blob = CRYPT_INTEGER_BLOB {
-            cbData: raw.len() as u32,
-            pbData: raw.as_mut_ptr(),
-        };
-        let mut out_blob = CRYPT_INTEGER_BLOB {
-            cbData: 0,
-            pbData: null_mut(),
-        };
-        let ok = unsafe {
-            CryptUnprotectData(
-                &in_blob,
-                null_mut(),
-                null(),
-                null_mut(),
-                null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut out_blob,
-            )
-        };
-        if ok == 0 || out_blob.pbData.is_null() {
-            return Err("DPAPI 解密失败".into());
-        }
-        let slice = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) };
-        let plain = String::from_utf8_lossy(slice).to_string();
-        unsafe {
-            LocalFree(out_blob.pbData as _);
-        }
-        Ok(plain)
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-mod dpapi {
-    pub fn encrypt(plain: &str) -> Result<String, String> {
-        Ok(format!("hex:{}", hex::encode(plain.as_bytes())))
-    }
-    pub fn decrypt(cipher: &str) -> Result<String, String> {
-        let hex_part = cipher.strip_prefix("hex:").ok_or("invalid")?;
-        let bytes = hex::decode(hex_part).map_err(|e| e.to_string())?;
-        Ok(String::from_utf8_lossy(&bytes).to_string())
-    }
-}
-
-pub use dpapi::{decrypt as dpapi_decrypt, encrypt as dpapi_encrypt};
+pub use crate::platform::{protect_secret as dpapi_encrypt, unprotect_secret as dpapi_decrypt};
 
 #[derive(Default, Serialize, Deserialize)]
 struct SecretsStore {
@@ -193,7 +99,7 @@ fn parse_str_or_num(v: Option<&Value>) -> Option<f64> {
     }
 }
 
-fn build_http_agent() -> Result<ureq::Agent, String> {
+pub fn build_http_agent() -> Result<ureq::Agent, String> {
     let tls = native_tls::TlsConnector::new().map_err(|e| e.to_string())?;
     Ok(ureq::AgentBuilder::new()
         .tls_connector(std::sync::Arc::new(tls))
@@ -202,7 +108,7 @@ fn build_http_agent() -> Result<ureq::Agent, String> {
         .build())
 }
 
-fn fetch_single_balance(
+pub fn fetch_single_balance(
     agent: &ureq::Agent,
     provider_type: &str,
     base_url: &str,
@@ -365,4 +271,142 @@ pub fn refresh_all_balances(
 
     let _ = save_store(secrets_path, &store);
     load_cached_balances(secrets_path, cfg)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BalanceBaseline {
+    pub balance_cny: f64,
+    pub estimated_cny: f64,
+    pub set_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BalanceCalibration {
+    pub baseline_balance_cny: f64,
+    pub baseline_estimated_cny: f64,
+    pub baseline_at: String,
+    pub actual_spent_cny: f64,
+    pub estimated_spent_cny: f64,
+    pub diff_cny: f64,
+    pub deviation_pct: f64,
+    pub suggested_factor: f64,
+    pub applied_factor: f64,
+    pub needs_attention: bool,
+}
+
+fn read_baselines(cal_path: &Path) -> HashMap<String, BalanceBaseline> {
+    fs::read_to_string(cal_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok())
+        .unwrap_or_default()
+}
+
+fn save_baselines(cal_path: &Path, map: &HashMap<String, BalanceBaseline>) -> Result<(), String> {
+    let val = serde_json::to_value(map).map_err(|e| e.to_string())?;
+    write_json_atomic(cal_path, &val)
+}
+
+pub fn reset_balance_baseline(cal_path: &Path, group_id: &str) -> Result<(), String> {
+    let mut map = read_baselines(cal_path);
+    map.remove(group_id);
+    save_baselines(cal_path, &map)
+}
+
+pub fn apply_balance_calibration(config_path: &Path, group_id: &str, factor: f64) -> Result<(), String> {
+    if !factor.is_finite() || factor < 0.25 || factor > 4.0 {
+        return Err("校准系数需在 0.25 ~ 4.0 之间".into());
+    }
+    let raw_txt = fs::read_to_string(config_path).map_err(|e| format!("读取配置失败: {e}"))?;
+    let mut current: Value =
+        serde_json::from_str(raw_txt.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+    let Some(groups) = current.get_mut("groups").and_then(|x| x.as_array_mut()) else {
+        return Err("配置缺少 groups".into());
+    };
+    let Some(target) = groups
+        .iter_mut()
+        .find(|g| g.get("id").and_then(|x| x.as_str()) == Some(group_id))
+    else {
+        return Err(format!("未找到供应商分组: {group_id}"));
+    };
+    let rounded = (factor * 1000.0).round() / 1000.0;
+    target["calibrationFactor"] = json!(rounded);
+    write_json_atomic(config_path, &current)
+}
+
+pub fn compute_balance_calibrations(
+    cal_path: &Path,
+    cfg: &MonitorConfig,
+    balances: &HashMap<String, BalanceSnapshot>,
+    group_total_cny: &HashMap<String, f64>,
+) -> HashMap<String, BalanceCalibration> {
+    let mut baselines = read_baselines(cal_path);
+    let mut changed = false;
+    let mut out = HashMap::new();
+    let now_str = Local::now().format("%Y-%m-%d %H:%M").to_string();
+
+    for g in &cfg.groups {
+        let Some(bal) = balances.get(&g.id) else {
+            continue;
+        };
+        if !bal.available {
+            continue;
+        }
+        let cur_bal = bal.balance_cny;
+        let cur_est = group_total_cny.get(&g.id).copied().unwrap_or(0.0);
+
+        let entry = baselines.entry(g.id.clone()).or_insert_with(|| {
+            changed = true;
+            BalanceBaseline {
+                balance_cny: cur_bal,
+                estimated_cny: cur_est,
+                set_at: now_str.clone(),
+            }
+        });
+        // If user recharged (current balance jumped above baseline), auto-reset baseline cleanly
+        if cur_bal > entry.balance_cny + 0.5 {
+            entry.balance_cny = cur_bal;
+            entry.estimated_cny = cur_est;
+            entry.set_at = now_str.clone();
+            changed = true;
+        }
+
+        let actual_spent = (entry.balance_cny - cur_bal).max(0.0);
+        let est_spent = (cur_est - entry.estimated_cny).max(0.0);
+        let diff = est_spent - actual_spent;
+        let dev_pct = if actual_spent > 0.05 {
+            ((diff / actual_spent) * 1000.0).round() / 10.0
+        } else {
+            0.0
+        };
+        let suggested = if actual_spent > 0.2 && est_spent > 0.05 {
+            let raw_factor = (actual_spent / est_spent) * g.calibration_factor.max(0.25);
+            ((raw_factor.clamp(0.25, 4.0)) * 1000.0).round() / 1000.0
+        } else {
+            g.calibration_factor
+        };
+        let needs_attention = actual_spent >= 1.0 && dev_pct.abs() >= 10.0;
+
+        out.insert(
+            g.id.clone(),
+            BalanceCalibration {
+                baseline_balance_cny: round2(entry.balance_cny),
+                baseline_estimated_cny: round2(entry.estimated_cny),
+                baseline_at: entry.set_at.clone(),
+                actual_spent_cny: round2(actual_spent),
+                estimated_spent_cny: round2(est_spent),
+                diff_cny: round2(diff),
+                deviation_pct: dev_pct,
+                suggested_factor: suggested,
+                applied_factor: g.calibration_factor,
+                needs_attention,
+            },
+        );
+    }
+
+    if changed {
+        let _ = save_baselines(cal_path, &baselines);
+    }
+    out
 }
