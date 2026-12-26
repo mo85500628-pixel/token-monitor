@@ -793,7 +793,7 @@
         <div class="section-head" style="margin-top:0">
           <div>
             <h2>三层零降质省钱引擎（Cache Guard · 原件落盘 · 辅助分流）</h2>
-            <span>内置纯 Rust 网关中间件，不动源码正文、不重压历史前缀、100% 兼容 Devsail 中转站</span>
+            <span>内置纯 Rust 网关中间件，不动源码正文、不重压历史前缀、100% 兼容 OpenAI / Anthropic / Gemini 官服与中转站</span>
           </div>
           <div style="display:flex;align-items:center;gap:8px">
             <span id="shieldStatusMsg" style="font-size:12px;color:var(--fg-secondary)"></span>
@@ -843,7 +843,7 @@
             </div>
             <div class="setting-row"><div class="setting-label"><b>启用辅助意图自动分流</b><span>需填写目标模型才生效；未填时不会触发分流</span></div><input type="checkbox" id="shAuxEnabled"></div>
             <div class="setting-row"><div class="setting-label"><b>存在 tools 时锁死主力模型</b><span>确保编码与工具调用主轮次零降级</span></div><input type="checkbox" id="shAuxLockTools" checked></div>
-            <div class="setting-row"><div class="setting-label"><b>最大字符数 / 分流目标模型</b><span>例如 Devsail 免费模型 deepseek-v4.1-flash-1214-free</span></div><div style="display:flex;gap:6px"><input type="number" min="100" step="100" class="setting-input" id="shAuxMaxChars" style="width:76px" value="2400"><input type="text" class="setting-input" id="shAuxTargetModel" style="width:190px" placeholder="deepseek-v4.1-flash-1214-free"></div></div>
+            <div class="setting-row"><div class="setting-label"><b>最大字符数 / 分流目标模型</b><span>例如免费/轻量模型 deepseek-v4.1-flash-1214-free</span></div><div style="display:flex;gap:6px"><input type="number" min="100" step="100" class="setting-input" id="shAuxMaxChars" style="width:76px" value="2400"><input type="text" class="setting-input" id="shAuxTargetModel" style="width:190px" placeholder="deepseek-v4.1-flash-1214-free"></div></div>
             <div class="setting-row" style="flex-direction:column;align-items:stretch;gap:6px">
               <div class="setting-label"><b>触发意图关键词（逗号分隔，大小写不敏感）</b></div>
               <input type="text" class="setting-input" id="shAuxKeywords" style="width:100%" value="commit message,git commit,translate,翻译,润色,总结,summarize,解释一下,explain,format,格式化,起个标题,title">

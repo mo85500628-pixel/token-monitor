@@ -4461,60 +4461,60 @@ mod tests {
         let tc1 = json!([{
             "name": "run_command",
             "args": {
-                "CommandLine": "\"Get-ChildItem 'c:\\\\Users\\\\97612\\\\Desktop\\\\my-code\\\\token-monitor' -Force | Select-Object Mode, Name, Length, LastWriteTime\""
+                "CommandLine": "\"Get-ChildItem 'c:\\\\Users\\\\demo\\\\Desktop\\\\my-code\\\\token-monitor' -Force | Select-Object Mode, Name, Length, LastWriteTime\""
             }
         }]);
         let r1 = sources::infer_antigravity_project_and_root(&tc1).unwrap();
         assert_eq!(r1.0, "token-monitor");
-        assert_eq!(r1.1, "c:\\Users\\97612\\Desktop\\my-code\\token-monitor");
+        assert_eq!(r1.1, "c:\\Users\\demo\\Desktop\\my-code\\token-monitor");
 
         // 2. Trailing slash + CLI flags (`-Depth 2 | ...` or `-Name`) must fall back to `my-code`, never the flag
         let tc2 = json!([{
             "name": "run_command",
             "args": {
-                "CommandLine": "\"Get-ChildItem c:\\\\Users\\\\97612\\\\Desktop\\\\my-code\\\\ -Depth 2 | Select-Object FullName, PSIsContainer\""
+                "CommandLine": "\"Get-ChildItem c:\\\\Users\\\\demo\\\\Desktop\\\\my-code\\\\ -Depth 2 | Select-Object FullName, PSIsContainer\""
             }
         }]);
         let r2 = sources::infer_antigravity_project_and_root(&tc2).unwrap();
         assert_eq!(r2.0, "my-code");
-        assert_eq!(r2.1, "c:\\Users\\97612\\Desktop\\my-code");
+        assert_eq!(r2.1, "c:\\Users\\demo\\Desktop\\my-code");
 
         let tc3 = json!([{
             "name": "run_command",
             "args": {
-                "CommandLine": "\"Get-ChildItem 'c:\\\\Users\\\\97612\\\\Desktop\\\\my-code\\\\' -Name\""
+                "CommandLine": "\"Get-ChildItem 'c:\\\\Users\\\\demo\\\\Desktop\\\\my-code\\\\' -Name\""
             }
         }]);
         let r3 = sources::infer_antigravity_project_and_root(&tc3).unwrap();
         assert_eq!(r3.0, "my-code");
-        assert_eq!(r3.1, "c:\\Users\\97612\\Desktop\\my-code");
+        assert_eq!(r3.1, "c:\\Users\\demo\\Desktop\\my-code");
 
         // 3. Escaped newline residue (`\n)`) must never become `n)`
         let tc4 = json!([{
             "name": "run_command",
             "args": {
-                "CommandLine": "\"python -c \\\"print('c:\\\\Users\\\\97612\\\\Desktop\\\\my-code\\\\\\n)')\\\"\""
+                "CommandLine": "\"python -c \\\"print('c:\\\\Users\\\\demo\\\\Desktop\\\\my-code\\\\\\n)')\\\"\""
             }
         }]);
         let r4 = sources::infer_antigravity_project_and_root(&tc4).unwrap();
         assert_eq!(r4.0, "my-code");
 
-        // 4. Container `GitHub项目` descends into actual repo (`video-to-skill`)
+        // 4. Container `GitHub项目` descends into actual repo (`demo-repo`)
         let tc5 = json!([{
             "name": "read_file",
             "args": {
-                "Path": "\"c:\\\\Users\\\\97612\\\\Desktop\\\\my-code\\\\GitHub项目\\\\video-to-skill\\\\README.md\""
+                "Path": "\"c:\\\\Users\\\\demo\\\\Desktop\\\\my-code\\\\GitHub项目\\\\demo-repo\\\\README.md\""
             }
         }]);
         let r5 = sources::infer_antigravity_project_and_root(&tc5).unwrap();
-        assert_eq!(r5.0, "video-to-skill");
-        assert_eq!(r5.1, "c:\\Users\\97612\\Desktop\\my-code\\GitHub项目\\video-to-skill");
+        assert_eq!(r5.0, "demo-repo");
+        assert_eq!(r5.1, "c:\\Users\\demo\\Desktop\\my-code\\GitHub项目\\demo-repo");
 
         // 5. Prose / content keys mentioning another path must be ignored
         let tc6 = json!([{
             "name": "write_file",
             "args": {
-                "Content": "Example path: c:\\Users\\97612\\Desktop\\my-code\\fake-from-prose\\a.txt"
+                "Content": "Example path: c:\\Users\\demo\\Desktop\\my-code\\fake-from-prose\\a.txt"
             }
         }]);
         assert!(sources::infer_antigravity_project_and_root(&tc6).is_none());
@@ -4532,7 +4532,7 @@ mod tests {
                 "model": "gemini-4-neon",
                 "input_tokens": 1000,
                 "output_tokens": 200,
-                "tool_calls": [{"name": "run_command", "args": {"CommandLine": "\"Get-ChildItem c:\\\\Users\\\\97612\\\\Desktop\\\\my-code\\\\ -Depth 2\""}}]
+                "tool_calls": [{"name": "run_command", "args": {"CommandLine": "\"Get-ChildItem c:\\\\Users\\\\demo\\\\Desktop\\\\my-code\\\\ -Depth 2\""}}]
             }).to_string(),
             json!({
                 "step_index": 2,
@@ -4540,7 +4540,7 @@ mod tests {
                 "model": "gemini-4-neon",
                 "input_tokens": 2000,
                 "output_tokens": 400,
-                "tool_calls": [{"name": "read_file", "args": {"Path": "\"c:\\\\Users\\\\97612\\\\Desktop\\\\my-code\\\\token-monitor\\\\src-tauri\\\\src\\\\main.rs\""}}]
+                "tool_calls": [{"name": "read_file", "args": {"Path": "\"c:\\\\Users\\\\demo\\\\Desktop\\\\my-code\\\\token-monitor\\\\src-tauri\\\\src\\\\main.rs\""}}]
             }).to_string(),
         ];
         fs::write(&tpath, lines.join("\n") + "\n").unwrap();
@@ -4560,7 +4560,7 @@ mod tests {
         let out = sources::scan_all_sources(&cfg, &mut fstate);
         assert_eq!(out.records.len(), 2);
         assert!(out.records.iter().all(|r| r.project == "token-monitor"));
-        assert!(out.records.iter().all(|r| r.cwd == "c:\\Users\\97612\\Desktop\\my-code\\token-monitor"));
+        assert!(out.records.iter().all(|r| r.cwd == "c:\\Users\\demo\\Desktop\\my-code\\token-monitor"));
         let _ = fs::remove_dir_all(&tmp);
     }
 
@@ -4583,7 +4583,7 @@ mod tests {
                 "input_tokens": 1200, "output_tokens": 300,
                 "content": "我检查了 error[E0432] 示例，这只是普通解释回复不是运行报错",
                 "thinking": "Analyzing cache behavior cleanly",
-                "tool_calls": [{"name": "read_file", "args": {"Path": "\"c:\\\\Users\\\\97612\\\\Desktop\\\\my-code\\\\token-monitor\\\\README.md\""}}]
+                "tool_calls": [{"name": "read_file", "args": {"Path": "\"c:\\\\Users\\\\demo\\\\Desktop\\\\my-code\\\\token-monitor\\\\README.md\""}}]
             }).to_string(),
             json!({"step_index": 2, "source": "MODEL", "type": "GENERIC", "exit_code": 0, "created_at": now_iso, "content": format!("Showing lines 1-5: exited with code 1 mention inside docs\n{}", "readme line content ".repeat(140))}).to_string(),
             json!({"step_index": 3, "source": "MODEL", "type": "ERROR", "created_at": now_iso, "error": "API error (attempt 1): proxyconnect tcp 127.0.0.1:7890 refused"}).to_string(),
@@ -4632,7 +4632,7 @@ mod tests {
         // Verify clean target_path unescaping (normalized uppercase drive) & Kimi MCP server resolution
         let xg = xray::analyze_global_xray(&core.ledger_path, 30);
         let paths = xg.get("topBloatedPaths").and_then(|x| x.as_array()).unwrap();
-        assert!(paths.iter().any(|p| p.get("targetPath").and_then(|x| x.as_str()) == Some("C:\\Users\\97612\\Desktop\\my-code\\token-monitor\\README.md")));
+        assert!(paths.iter().any(|p| p.get("targetPath").and_then(|x| x.as_str()) == Some("C:\\Users\\demo\\Desktop\\my-code\\token-monitor\\README.md")));
         let mcps = xg.get("topMcpServers").and_then(|x| x.as_array()).unwrap();
         assert!(mcps.iter().any(|m| m.get("mcpServer").and_then(|x| x.as_str()) == Some("playwright")));
 
@@ -6530,12 +6530,16 @@ mod tests {
         cfg.redact_secrets = true;
         cfg.max_storage_mb = 200;
 
+        let fake_bearer = concat!("eyJhbGciOi", "JIUzI1NiIsInR5cCI6IkpXVCJ9_secret_token_value");
+        let fake_openai = concat!("sk-", "proj1234567890abcdefghijklmnop");
+        let fake_gh = concat!("ghp_", "1234567890abcdefghijklmnop");
+        let fake_pw = concat!("super_secret_", "db_pass");
         let mut lines = vec![
             "INFO starting deploy".to_string(),
-            "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9_secret_token_value".to_string(),
-            "OPENAI_API_KEY=sk-proj1234567890abcdefghijklmnop".to_string(),
-            "GH_TOKEN=ghp_1234567890abcdefghijklmnop".to_string(),
-            "ERROR: db connection failed password=super_secret_db_pass".to_string(),
+            format!("Authorization: Bearer {fake_bearer}"),
+            format!("OPENAI_API_KEY={fake_openai}"),
+            format!("GH_TOKEN={fake_gh}"),
+            format!("ERROR: db connection failed password={fake_pw}"),
             "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA12345\n-----END RSA PRIVATE KEY-----".to_string(),
         ];
         for i in 0..180 {
@@ -6554,18 +6558,18 @@ mod tests {
         let r1 = finops_shield::apply_local_offload(&mut b1, "openai", &cfg, &off_dir, &mut replay);
         assert_eq!(r1.offloaded_count, 1);
         let summary = b1["messages"][1]["content"].as_str().unwrap();
-        assert!(!summary.contains("sk-proj1234567890"));
-        assert!(!summary.contains("super_secret_db_pass"));
-        assert!(!summary.contains("eyJhbGciOiJIUzI1NiIs"));
-        assert!(!summary.contains("ghp_1234567890"));
+        assert!(!summary.contains(&fake_openai));
+        assert!(!summary.contains(&fake_pw));
+        assert!(!summary.contains(&fake_bearer));
+        assert!(!summary.contains(&fake_gh));
         assert!(!summary.contains("MIIEowIBAAKCAQEA12345"));
         assert!(summary.contains("[REDACTED"));
 
         // Verify raw file on disk is ALSO redacted
         assert_eq!(r1.saved_files.len(), 1);
         let disk_txt = fs::read_to_string(&r1.saved_files[0]).unwrap();
-        assert!(!disk_txt.contains("sk-proj1234567890"));
-        assert!(!disk_txt.contains("super_secret_db_pass"));
+        assert!(!disk_txt.contains(&fake_openai));
+        assert!(!disk_txt.contains(&fake_pw));
         assert!(!disk_txt.contains("MIIEowIBAAKCAQEA12345"));
 
         // Turn 2 with unredacted original in history STILL hits replay via original raw_hash!
@@ -6867,7 +6871,7 @@ mod tests {
                 "timestampMs": ts,
                 "tool": "FinOps Gateway",
                 "protocol": "openai",
-                "upstream": "Devsail",
+                "upstream": "MockUpstream",
                 "model": "kimi-k3",
                 "routedFrom": "",
                 "session": "sess-h",

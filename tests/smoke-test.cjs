@@ -297,7 +297,7 @@ test('4. 前端全模块真实动态加载与全部 12 个视图渲染运行测�
       core: {
         invoke: async cmd => {
           if (cmd === 'cmd_get_data') return realSnap;
-          if (cmd === 'cmd_get_config') return { ok: true, version: '5.2.0', appearance: 'dark', hudVisible: false, config: { sources: [], groups: [], runtime: {} }, configuredKeys: {} };
+          if (cmd === 'cmd_get_config') return { ok: true, version: '5.3.0', appearance: 'dark', hudVisible: false, config: { sources: [], groups: [], runtime: {} }, configuredKeys: {} };
           if (cmd === 'cmd_gateway_status') return { running: false, address: '127.0.0.1:8641', metrics: { budgetDowngradedCount: 0, auxRoutedCount: 0, offloadCount: 0, offloadTokensSaved: 0, offloadSavingsCny: 0, cacheStabilizedCount: 0, cacheDriftCount: 0, estimatedSavingsCny: 0, totalCombinedSavingsCny: 0 }, endpoints: {}, config: { host: '127.0.0.1', port: 8641, upstreams: [], circuitBreaker: {}, autoRouting: {}, shield: { cacheGuard: {}, offload: {}, auxRouting: {}, headroom: {} } }, leaderboard: [], recentEvents: [] };
           if (cmd === 'cmd_gateway_probe_upstream') return { ok: true, reachable: true, latencyMs: 12, modelCount: 2 };
           if (cmd === 'cmd_gateway_probe_headroom') return { ok: false, reachable: false, latencyMs: 5, error: 'not running' };
