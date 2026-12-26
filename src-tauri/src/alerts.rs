@@ -197,17 +197,13 @@ pub fn build_webhook_payload(
 }
 
 fn build_agent(url: &str) -> ureq::Agent {
-    if is_local_url(url) {
-        ureq::AgentBuilder::new()
-            .try_proxy_from_env(false)
-            .timeout(Duration::from_secs(8))
-            .build()
-    } else {
-        ureq::AgentBuilder::new()
-            .try_proxy_from_env(true)
-            .timeout(Duration::from_secs(8))
-            .build()
+    let mut builder = ureq::AgentBuilder::new()
+        .try_proxy_from_env(!is_local_url(url))
+        .timeout(Duration::from_secs(8));
+    if let Ok(tls) = native_tls::TlsConnector::new() {
+        builder = builder.tls_connector(Arc::new(tls));
     }
+    builder.build()
 }
 
 fn post_webhook(url: &str, payload: &Value) -> (bool, u16, String) {

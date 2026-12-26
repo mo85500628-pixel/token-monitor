@@ -440,10 +440,7 @@ impl GatewayHandle {
         };
         let target_url = build_upstream_url(&base, probe_path);
         let is_local = is_local_url(&target_url);
-        let agent = ureq::AgentBuilder::new()
-            .try_proxy_from_env(!is_local)
-            .timeout(Duration::from_secs(8))
-            .build();
+        let agent = build_gateway_agent(is_local, 8);
         let mut req = agent.get(&target_url);
         if !resolved_key.is_empty() {
             if proto == "anthropic" {
@@ -1035,6 +1032,16 @@ fn record_event_and_persist(
     }
 }
 
+fn build_gateway_agent(is_local: bool, timeout_secs: u64) -> ureq::Agent {
+    let mut builder = ureq::AgentBuilder::new()
+        .try_proxy_from_env(!is_local)
+        .timeout(Duration::from_secs(timeout_secs));
+    if let Ok(tls) = native_tls::TlsConnector::new() {
+        builder = builder.tls_connector(Arc::new(tls));
+    }
+    builder.build()
+}
+
 fn is_local_url(url: &str) -> bool {
     let u = url.trim().to_ascii_lowercase();
     u.starts_with("http://127.0.0.1")
@@ -1396,17 +1403,7 @@ fn handle_connection(
         chosen_upstream = up.name.clone();
         let target_url = build_upstream_url(&up.base_url, &forward_path);
         let is_local = is_local_url(&target_url);
-        let agent = if is_local {
-            ureq::AgentBuilder::new()
-                .try_proxy_from_env(false)
-                .timeout(Duration::from_secs(180))
-                .build()
-        } else {
-            ureq::AgentBuilder::new()
-                .try_proxy_from_env(true)
-                .timeout(Duration::from_secs(180))
-                .build()
-        };
+        let agent = build_gateway_agent(is_local, 180);
         let mut ureq_req = match req.method.as_str() {
             "GET" => agent.get(&target_url),
             "POST" => agent.post(&target_url),
