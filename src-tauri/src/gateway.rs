@@ -6,7 +6,7 @@ use crate::finops_shield::{
 };
 use crate::platform::{protect_secret, unprotect_secret};
 use crate::pricing::{calculate_pricing, get_record_group, round2};
-use chrono::Local;
+use chrono::{Local, TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -389,6 +389,7 @@ impl GatewayHandle {
         let alerts_arc = self.alerts.clone();
         let replay_arc = self.replay_store.clone();
         let state = self.state.clone();
+        let bound_addr_arc = self.bound_addr.clone();
         let app_dir = self.app_dir.clone();
         let log_path = self.app_dir.join("data").join("gateway-events.jsonl");
 
@@ -405,10 +406,11 @@ impl GatewayHandle {
                         let al_arc = alerts_arc.clone();
                         let rp_arc = replay_arc.clone();
                         let st_arc = state.clone();
+                        let ba_arc = bound_addr_arc.clone();
                         let ad = app_dir.clone();
                         let lp = log_path.clone();
                         thread::spawn(move || {
-                            handle_connection(stream, cfg_arc, mon_arc, al_arc, rp_arc, st_arc, ad, lp);
+                            handle_connection(stream, cfg_arc, mon_arc, al_arc, rp_arc, st_arc, ba_arc, ad, lp);
                         });
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -612,147 +614,198 @@ impl GatewayHandle {
         } else {
             addr
         };
-        let (
-            total_req,
-            blocked,
-            failover,
-            auto_routed,
-            budget_downgraded,
-            aux_routed,
-            est_savings,
-            offload_cnt,
-            offload_replayed,
-            offload_tok,
-            offload_sav,
-            cache_stab,
-            cache_drift,
-            err_cnt,
-            total_cost,
-            median_ttft,
-            avg_tps,
-            events,
-            leaderboard,
-        ) = if let Ok(st) = self.state.lock() {
-            let mut ttfts: Vec<u64> = st.ttft_samples.iter().copied().collect();
-            ttfts.sort_unstable();
-            let med_ttft = if ttfts.is_empty() {
+        if let Ok(st) = self.state.lock() {
+            build_status_json(running, &display_addr, &cfg, &st)
+        } else {
+            build_status_json(running, &display_addr, &cfg, &GatewayRuntimeState::default())
+        }
+    }
+
+    pub fn query_live_or_offline_status(&self) -> Value {
+        if self.is_running() {
+            let mut v = self.status_json();
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("source".into(), json!("in-process"));
+            }
+            return v;
+        }
+        let cfg = self.config.lock().map(|g| g.clone()).unwrap_or_default();
+        let connect_host = match cfg.host.trim() {
+            "" | "0.0.0.0" | "::" => "127.0.0.1".to_string(),
+            other => other.to_string(),
+        };
+        let port = cfg.port;
+        let display_addr = format!("{}:{port}", cfg.host);
+        let agent = build_gateway_agent(true, 2);
+
+        let mut live_healthy = false;
+        let mut live_has_status = false;
+        let health_url = format!("http://{connect_host}:{port}/_tm/health");
+        if let Ok(resp) = agent.get(&health_url).call() {
+            if resp.status() == 200 {
+                if let Ok(hj) = resp.into_json::<Value>() {
+                    if hj.get("ok").and_then(|x| x.as_bool()) == Some(true) {
+                        live_healthy = true;
+                        live_has_status = hj.get("hasStatus").and_then(|x| x.as_bool()) == Some(true);
+                    }
+                }
+            }
+        }
+
+        if live_healthy && live_has_status {
+            let status_url = format!("http://{connect_host}:{port}/_tm/status");
+            if let Ok(resp) = agent.get(&status_url).call() {
+                if resp.status() == 200 {
+                    if let Ok(mut sj) = resp.into_json::<Value>() {
+                        if sj.get("metrics").and_then(|x| x.as_object()).is_some() {
+                            if let Some(obj) = sj.as_object_mut() {
+                                obj.insert("source".into(), json!("live-gateway"));
+                            }
+                            return sj;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Offline fallback (or older running gateway without /_tm/status): hydrate from gateway-events.jsonl
+        let mut st = GatewayRuntimeState::default();
+        let log_path = self.app_dir.join("data").join("gateway-events.jsonl");
+        let fallback_day = Local::now().format("%Y-%m-%d").to_string();
+        if let Ok(content) = fs::read_to_string(&log_path) {
+            for line in content.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(ev) = serde_json::from_str::<GatewayEvent>(trimmed) {
+                    let ev_day = Local
+                        .timestamp_millis_opt(ev.timestamp_ms)
+                        .single()
+                        .map(|dt| dt.format("%Y-%m-%d").to_string())
+                        .unwrap_or_else(|| fallback_day.clone());
+                    apply_event_to_state(&mut st, &ev, &ev_day);
+                }
+            }
+        }
+        let mut v = build_status_json(live_healthy, &display_addr, &cfg, &st);
+        if let Some(obj) = v.as_object_mut() {
+            obj.insert(
+                "source".into(),
+                json!(if live_healthy {
+                    "live-jsonl-fallback"
+                } else {
+                    "offline-jsonl"
+                }),
+            );
+        }
+        v
+    }
+}
+
+fn build_status_json(
+    running: bool,
+    display_addr: &str,
+    cfg: &GatewayConfig,
+    st: &GatewayRuntimeState,
+) -> Value {
+    let mut ttfts: Vec<u64> = st.ttft_samples.iter().copied().collect();
+    ttfts.sort_unstable();
+    let median_ttft = if ttfts.is_empty() {
+        0
+    } else {
+        ttfts[ttfts.len() / 2]
+    };
+    let avg_tps = if st.tps_samples.is_empty() {
+        0.0
+    } else {
+        let sum: f64 = st.tps_samples.iter().sum();
+        (sum / st.tps_samples.len() as f64 * 10.0).round() / 10.0
+    };
+    let events: Vec<GatewayEvent> = st.recent_events.iter().rev().take(60).cloned().collect();
+    let mut leaderboard: Vec<Value> = st
+        .channel_model_stats
+        .iter()
+        .map(|((up, mdl), s)| {
+            let mut st_ttfts: Vec<u64> = s.ttft_samples.iter().copied().collect();
+            st_ttfts.sort_unstable();
+            let med = if st_ttfts.is_empty() {
                 0
             } else {
-                ttfts[ttfts.len() / 2]
+                st_ttfts[st_ttfts.len() / 2]
             };
-            let avg_tps = if st.tps_samples.is_empty() {
+            let p95 = if st_ttfts.is_empty() {
+                0
+            } else {
+                let idx = ((st_ttfts.len() as f64 - 1.0) * 0.95).round() as usize;
+                st_ttfts[idx.min(st_ttfts.len() - 1)]
+            };
+            let atps = if s.tps_samples.is_empty() {
                 0.0
             } else {
-                let sum: f64 = st.tps_samples.iter().sum();
-                (sum / st.tps_samples.len() as f64 * 10.0).round() / 10.0
+                let sum: f64 = s.tps_samples.iter().sum();
+                (sum / s.tps_samples.len() as f64 * 10.0).round() / 10.0
             };
-            let evs: Vec<GatewayEvent> = st.recent_events.iter().rev().take(60).cloned().collect();
-            let mut lb: Vec<Value> = st
-                .channel_model_stats
-                .iter()
-                .map(|((up, mdl), s)| {
-                    let mut st_ttfts: Vec<u64> = s.ttft_samples.iter().copied().collect();
-                    st_ttfts.sort_unstable();
-                    let med = if st_ttfts.is_empty() {
-                        0
-                    } else {
-                        st_ttfts[st_ttfts.len() / 2]
-                    };
-                    let p95 = if st_ttfts.is_empty() {
-                        0
-                    } else {
-                        let idx = ((st_ttfts.len() as f64 - 1.0) * 0.95).round() as usize;
-                        st_ttfts[idx.min(st_ttfts.len() - 1)]
-                    };
-                    let atps = if s.tps_samples.is_empty() {
-                        0.0
-                    } else {
-                        let sum: f64 = s.tps_samples.iter().sum();
-                        (sum / s.tps_samples.len() as f64 * 10.0).round() / 10.0
-                    };
-                    let reqs = s.requests.max(1) as f64;
-                    let succ_rate = ((s.success_count as f64 / reqs) * 1000.0).round() / 10.0;
-                    let err_rate = ((s.error_429_5xx_count as f64 / reqs) * 1000.0).round() / 10.0;
-                    json!({
-                        "upstream": up,
-                        "model": mdl,
-                        "requests": s.requests,
-                        "successRate": succ_rate,
-                        "error4295xxRate": err_rate,
-                        "medianTtftMs": med,
-                        "p95TtftMs": p95,
-                        "avgTps": atps,
-                        "totalTokens": s.total_tokens,
-                        "totalCostCny": round2(s.total_cost_cny),
-                    })
-                })
-                .collect();
-            lb.sort_by(|a, b| {
-                let ra = a.get("requests").and_then(|x| x.as_u64()).unwrap_or(0);
-                let rb = b.get("requests").and_then(|x| x.as_u64()).unwrap_or(0);
-                rb.cmp(&ra)
-            });
-            (
-                st.total_requests,
-                st.blocked_requests,
-                st.failover_count,
-                st.auto_routed_count,
-                st.budget_downgraded_count,
-                st.aux_routed_count,
-                round2(st.estimated_savings_cny),
-                st.offload_count,
-                st.offload_replayed_count,
-                st.offload_tokens_saved,
-                round2(st.offload_savings_cny),
-                st.cache_stabilized_count,
-                st.cache_drift_count,
-                st.error_429_5xx_count,
-                round2(st.total_cost_cny),
-                med_ttft,
-                avg_tps,
-                evs,
-                lb,
-            )
-        } else {
-            (0, 0, 0, 0, 0, 0, 0.0, 0, 0, 0, 0.0, 0, 0, 0, 0.0, 0, 0.0, Vec::new(), Vec::new())
-        };
-
-        let combined_savings = round2(est_savings + offload_sav);
-
-        json!({
-            "running": running,
-            "address": display_addr,
-            "endpoints": {
-                "openai": format!("http://{display_addr}/v1"),
-                "anthropic": format!("http://{display_addr}"),
-                "gemini": format!("http://{display_addr}/v1beta"),
-                "health": format!("http://{display_addr}/_tm/health"),
-            },
-            "metrics": {
-                "totalRequests": total_req,
-                "blockedRequests": blocked,
-                "failoverCount": failover,
-                "autoRoutedCount": auto_routed,
-                "budgetDowngradedCount": budget_downgraded,
-                "auxRoutedCount": aux_routed,
-                "estimatedSavingsCny": est_savings,
-                "offloadCount": offload_cnt,
-                "offloadReplayedCount": offload_replayed,
-                "offloadTokensSaved": offload_tok,
-                "offloadSavingsCny": offload_sav,
-                "cacheStabilizedCount": cache_stab,
-                "cacheDriftCount": cache_drift,
-                "totalCombinedSavingsCny": combined_savings,
-                "error4295xxCount": err_cnt,
-                "totalCostCny": total_cost,
-                "medianTtftMs": median_ttft,
-                "avgTps": avg_tps,
-            },
-            "config": sanitize_gateway_config(&cfg),
-            "leaderboard": leaderboard,
-            "recentEvents": events,
+            let reqs = s.requests.max(1) as f64;
+            let succ_rate = ((s.success_count as f64 / reqs) * 1000.0).round() / 10.0;
+            let err_rate = ((s.error_429_5xx_count as f64 / reqs) * 1000.0).round() / 10.0;
+            json!({
+                "upstream": up,
+                "model": mdl,
+                "requests": s.requests,
+                "successRate": succ_rate,
+                "error4295xxRate": err_rate,
+                "medianTtftMs": med,
+                "p95TtftMs": p95,
+                "avgTps": atps,
+                "totalTokens": s.total_tokens,
+                "totalCostCny": round2(s.total_cost_cny),
+            })
         })
-    }
+        .collect();
+    leaderboard.sort_by(|a, b| {
+        let ra = a.get("requests").and_then(|x| x.as_u64()).unwrap_or(0);
+        let rb = b.get("requests").and_then(|x| x.as_u64()).unwrap_or(0);
+        rb.cmp(&ra)
+    });
+
+    let est_savings = round2(st.estimated_savings_cny);
+    let offload_sav = round2(st.offload_savings_cny);
+    let combined_savings = round2(est_savings + offload_sav);
+
+    json!({
+        "running": running,
+        "address": display_addr,
+        "endpoints": {
+            "openai": format!("http://{display_addr}/v1"),
+            "anthropic": format!("http://{display_addr}"),
+            "gemini": format!("http://{display_addr}/v1beta"),
+            "health": format!("http://{display_addr}/_tm/health"),
+        },
+        "metrics": {
+            "totalRequests": st.total_requests,
+            "blockedRequests": st.blocked_requests,
+            "failoverCount": st.failover_count,
+            "autoRoutedCount": st.auto_routed_count,
+            "budgetDowngradedCount": st.budget_downgraded_count,
+            "auxRoutedCount": st.aux_routed_count,
+            "estimatedSavingsCny": est_savings,
+            "offloadCount": st.offload_count,
+            "offloadReplayedCount": st.offload_replayed_count,
+            "offloadTokensSaved": st.offload_tokens_saved,
+            "offloadSavingsCny": offload_sav,
+            "cacheStabilizedCount": st.cache_stabilized_count,
+            "cacheDriftCount": st.cache_drift_count,
+            "totalCombinedSavingsCny": combined_savings,
+            "error4295xxCount": st.error_429_5xx_count,
+            "totalCostCny": round2(st.total_cost_cny),
+            "medianTtftMs": median_ttft,
+            "avgTps": avg_tps,
+        },
+        "config": sanitize_gateway_config(cfg),
+        "leaderboard": leaderboard,
+        "recentEvents": events,
+    })
 }
 
 pub fn gateway_config_path(app_dir: &Path) -> PathBuf {
@@ -1039,6 +1092,88 @@ fn estimate_cost_cny(
     calculate_pricing(cfg, g, model, ts_ms, inp, outp, cr, cw).cny
 }
 
+fn apply_event_to_state(st: &mut GatewayRuntimeState, ev: &GatewayEvent, day: &str) {
+    st.total_requests += 1;
+    if ev.blocked {
+        st.blocked_requests += 1;
+    }
+    if ev.failover_used {
+        st.failover_count += 1;
+    }
+    if !ev.routed_from.is_empty() {
+        st.auto_routed_count += 1;
+        if ev.route_reason == "budget_downgrade" {
+            st.budget_downgraded_count += 1;
+        } else if ev.route_reason == "aux_intent" {
+            st.aux_routed_count += 1;
+        }
+        st.estimated_savings_cny += ev.saved_cost_cny;
+    }
+    if ev.offload_replayed_count > 0 {
+        st.offload_replayed_count += ev.offload_replayed_count as u64;
+    }
+    if ev.tokens_saved_offload > 0 {
+        if ev.offload_replayed_count == 0 {
+            st.offload_count += 1;
+        }
+        st.offload_tokens_saved += ev.tokens_saved_offload;
+        st.offload_savings_cny += ev.offload_savings_cny;
+    }
+    if ev.cache_breakpoints_injected > 0 {
+        st.cache_stabilized_count += 1;
+    }
+    if ev.cache_drift_detected {
+        st.cache_drift_count += 1;
+    }
+    if ev.status == 429 || ev.status >= 500 {
+        st.error_429_5xx_count += 1;
+    }
+    st.total_cost_cny += ev.cost_cny;
+    *st.session_cost_cny.entry(ev.session.clone()).or_insert(0.0) += ev.cost_cny;
+    *st.daily_cost_cny.entry(day.to_string()).or_insert(0.0) += ev.cost_cny;
+    if ev.ttft_ms > 0 && !ev.blocked {
+        st.ttft_samples.push_back(ev.ttft_ms);
+        if st.ttft_samples.len() > 200 {
+            st.ttft_samples.pop_front();
+        }
+    }
+    if ev.tps > 0.0 && !ev.blocked {
+        st.tps_samples.push_back(ev.tps);
+        if st.tps_samples.len() > 200 {
+            st.tps_samples.pop_front();
+        }
+    }
+    if !ev.blocked && ev.upstream != "circuit-breaker" {
+        let key = (ev.upstream.clone(), ev.model.clone());
+        let entry = st.channel_model_stats.entry(key).or_default();
+        entry.requests += 1;
+        if (200..300).contains(&ev.status) {
+            entry.success_count += 1;
+        }
+        if ev.status == 429 || ev.status >= 500 {
+            entry.error_429_5xx_count += 1;
+        }
+        if ev.ttft_ms > 0 {
+            entry.ttft_samples.push_back(ev.ttft_ms);
+            if entry.ttft_samples.len() > 100 {
+                entry.ttft_samples.pop_front();
+            }
+        }
+        if ev.tps > 0.0 {
+            entry.tps_samples.push_back(ev.tps);
+            if entry.tps_samples.len() > 100 {
+                entry.tps_samples.pop_front();
+            }
+        }
+        entry.total_tokens += ev.input_tokens + ev.output_tokens + ev.cache_read_tokens + ev.cache_write_tokens;
+        entry.total_cost_cny += ev.cost_cny;
+    }
+    st.recent_events.push_back(ev.clone());
+    if st.recent_events.len() > 120 {
+        st.recent_events.pop_front();
+    }
+}
+
 fn record_event_and_persist(
     state: &Arc<Mutex<GatewayRuntimeState>>,
     log_path: &Path,
@@ -1046,85 +1181,7 @@ fn record_event_and_persist(
 ) {
     let day = Local::now().format("%Y-%m-%d").to_string();
     if let Ok(mut st) = state.lock() {
-        st.total_requests += 1;
-        if ev.blocked {
-            st.blocked_requests += 1;
-        }
-        if ev.failover_used {
-            st.failover_count += 1;
-        }
-        if !ev.routed_from.is_empty() {
-            st.auto_routed_count += 1;
-            if ev.route_reason == "budget_downgrade" {
-                st.budget_downgraded_count += 1;
-            } else if ev.route_reason == "aux_intent" {
-                st.aux_routed_count += 1;
-            }
-            st.estimated_savings_cny += ev.saved_cost_cny;
-        }
-        if ev.offload_replayed_count > 0 {
-            st.offload_replayed_count += ev.offload_replayed_count as u64;
-        }
-        if ev.tokens_saved_offload > 0 {
-            if ev.offload_replayed_count == 0 {
-                st.offload_count += 1;
-            }
-            st.offload_tokens_saved += ev.tokens_saved_offload;
-            st.offload_savings_cny += ev.offload_savings_cny;
-        }
-        if ev.cache_breakpoints_injected > 0 {
-            st.cache_stabilized_count += 1;
-        }
-        if ev.cache_drift_detected {
-            st.cache_drift_count += 1;
-        }
-        if ev.status == 429 || ev.status >= 500 {
-            st.error_429_5xx_count += 1;
-        }
-        st.total_cost_cny += ev.cost_cny;
-        *st.session_cost_cny.entry(ev.session.clone()).or_insert(0.0) += ev.cost_cny;
-        *st.daily_cost_cny.entry(day).or_insert(0.0) += ev.cost_cny;
-        if ev.ttft_ms > 0 && !ev.blocked {
-            st.ttft_samples.push_back(ev.ttft_ms);
-            if st.ttft_samples.len() > 200 {
-                st.ttft_samples.pop_front();
-            }
-        }
-        if ev.tps > 0.0 && !ev.blocked {
-            st.tps_samples.push_back(ev.tps);
-            if st.tps_samples.len() > 200 {
-                st.tps_samples.pop_front();
-            }
-        }
-        if !ev.blocked && ev.upstream != "circuit-breaker" {
-            let key = (ev.upstream.clone(), ev.model.clone());
-            let entry = st.channel_model_stats.entry(key).or_default();
-            entry.requests += 1;
-            if (200..300).contains(&ev.status) {
-                entry.success_count += 1;
-            }
-            if ev.status == 429 || ev.status >= 500 {
-                entry.error_429_5xx_count += 1;
-            }
-            if ev.ttft_ms > 0 {
-                entry.ttft_samples.push_back(ev.ttft_ms);
-                if entry.ttft_samples.len() > 100 {
-                    entry.ttft_samples.pop_front();
-                }
-            }
-            if ev.tps > 0.0 {
-                entry.tps_samples.push_back(ev.tps);
-                if entry.tps_samples.len() > 100 {
-                    entry.tps_samples.pop_front();
-                }
-            }
-            entry.total_tokens += ev.input_tokens + ev.output_tokens + ev.cache_read_tokens + ev.cache_write_tokens;
-            entry.total_cost_cny += ev.cost_cny;
-        }
-        st.recent_events.push_back(ev.clone());
-        if st.recent_events.len() > 120 {
-            st.recent_events.pop_front();
-        }
+        apply_event_to_state(&mut st, &ev, &day);
     }
     if !ev.blocked && (ev.input_tokens > 0 || ev.output_tokens > 0 || ev.cache_read_tokens > 0) {
         if let Some(parent) = log_path.parent() {
@@ -1206,6 +1263,7 @@ fn handle_connection(
     alerts_arc: Arc<Mutex<Option<Arc<AlertDispatcher>>>>,
     replay_arc: Arc<Mutex<OffloadReplayStore>>,
     state: Arc<Mutex<GatewayRuntimeState>>,
+    bound_addr_arc: Arc<Mutex<String>>,
     app_dir: PathBuf,
     log_path: PathBuf,
 ) {
@@ -1220,27 +1278,58 @@ fn handle_connection(
         return;
     }
 
-    // Built-in health / metrics endpoints
+    // Built-in health / metrics / status endpoints
     if req.path == "/_tm/health" {
         write_json_response(
             &mut stream,
             200,
             "OK",
-            &json!({ "ok": true, "service": "token-monitor-finops-gateway", "version": crate::APP_VERSION }),
+            &json!({ "ok": true, "hasStatus": true, "service": "token-monitor-finops-gateway", "version": crate::APP_VERSION }),
         );
         return;
     }
     if req.path == "/_tm/metrics" {
-        let (tot, blk, fo, rt, cost) = state
+        let payload = state
             .lock()
-            .map(|s| (s.total_requests, s.blocked_requests, s.failover_count, s.auto_routed_count, round2(s.total_cost_cny)))
-            .unwrap_or((0, 0, 0, 0, 0.0));
-        write_json_response(
-            &mut stream,
-            200,
-            "OK",
-            &json!({ "totalRequests": tot, "blockedRequests": blk, "failoverCount": fo, "autoRoutedCount": rt, "totalCostCny": cost }),
-        );
+            .map(|s| {
+                let est_sav = round2(s.estimated_savings_cny);
+                let off_sav = round2(s.offload_savings_cny);
+                json!({
+                    "totalRequests": s.total_requests,
+                    "blockedRequests": s.blocked_requests,
+                    "failoverCount": s.failover_count,
+                    "autoRoutedCount": s.auto_routed_count,
+                    "budgetDowngradedCount": s.budget_downgraded_count,
+                    "auxRoutedCount": s.aux_routed_count,
+                    "estimatedSavingsCny": est_sav,
+                    "offloadCount": s.offload_count,
+                    "offloadReplayedCount": s.offload_replayed_count,
+                    "offloadTokensSaved": s.offload_tokens_saved,
+                    "offloadSavingsCny": off_sav,
+                    "cacheStabilizedCount": s.cache_stabilized_count,
+                    "cacheDriftCount": s.cache_drift_count,
+                    "totalCombinedSavingsCny": round2(est_sav + off_sav),
+                    "totalCostCny": round2(s.total_cost_cny),
+                })
+            })
+            .unwrap_or_else(|_| json!({}));
+        write_json_response(&mut stream, 200, "OK", &payload);
+        return;
+    }
+    if req.path == "/_tm/status" {
+        let cfg = cfg_arc.lock().map(|g| g.clone()).unwrap_or_default();
+        let addr = bound_addr_arc.lock().map(|g| g.clone()).unwrap_or_default();
+        let display_addr = if addr.is_empty() {
+            format!("{}:{}", cfg.host, cfg.port)
+        } else {
+            addr
+        };
+        let payload = if let Ok(st) = state.lock() {
+            build_status_json(true, &display_addr, &cfg, &st)
+        } else {
+            build_status_json(true, &display_addr, &cfg, &GatewayRuntimeState::default())
+        };
+        write_json_response(&mut stream, 200, "OK", &payload);
         return;
     }
 

@@ -189,8 +189,16 @@ pub struct OffloadResult {
 }
 
 const REPLAY_INDEX_FILE: &str = "replay-index.json";
+const SUMMARY_FILE_SUFFIX: &str = ".summary.txt";
 const REPLAY_MAX_ENTRIES: usize = 4096;
 const DUP_DEDUP_MIN_BYTES: usize = 2048;
+
+fn is_internal_offload_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    name == REPLAY_INDEX_FILE || name.ends_with(SUMMARY_FILE_SUFFIX)
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OffloadReplayStore {
@@ -721,6 +729,9 @@ fn prune_expired_offloads(dir: &Path, retention_hours: u64) {
         if !p.is_file() {
             continue;
         }
+        if p.file_name().and_then(|n| n.to_str()) == Some(REPLAY_INDEX_FILE) {
+            continue;
+        }
         if let Ok(meta) = p.metadata() {
             if let Ok(mtime) = meta.modified() {
                 if let Ok(age) = now.duration_since(mtime) {
@@ -735,6 +746,14 @@ fn prune_expired_offloads(dir: &Path, retention_hours: u64) {
 
 fn content_addressed_offload_path(dir: &Path, raw_hash: &str) -> PathBuf {
     dir.join(format!("offload-{}.txt", &raw_hash[..16.min(raw_hash.len())]))
+}
+
+fn content_addressed_summary_path(dir: &Path, raw_hash: &str) -> PathBuf {
+    dir.join(format!(
+        "offload-{}{}",
+        &raw_hash[..16.min(raw_hash.len())],
+        SUMMARY_FILE_SUFFIX
+    ))
 }
 
 fn save_offload_original(dir: &Path, content: &str, retention_hours: u64) -> Option<PathBuf> {
@@ -951,19 +970,20 @@ fn process_tool_string(
         return;
     }
 
-    // 3. Zero-rebound deterministic disk recovery if replay-index.json was evicted/cleared/corrupted
+    // 3. Zero-rebound verbatim disk recovery if replay-index.json was evicted/cleared/corrupted
     if !is_new_turn {
-        let ca_path = content_addressed_offload_path(dir, &raw_hash);
-        if ca_path.is_file() {
-            if let Some((new_s, before, _after, _path_opt)) = try_offload_text(s, cfg, dir) {
-                let after = new_s.len();
+        let sum_path = content_addressed_summary_path(dir, &raw_hash);
+        if let Ok(cached) = fs::read_to_string(&sum_path) {
+            let before = s.len();
+            let after = cached.len();
+            if !cached.is_empty() && after < before {
                 res.replayed_count += 1;
                 res.bytes_before += before;
                 res.bytes_after += after;
                 res.est_tokens_saved += ((before.saturating_sub(after)) as f64 / 3.5).round() as i64;
-                replay.insert(raw_hash, new_s.clone());
+                replay.insert(raw_hash, cached.clone());
                 *dirty_replay = true;
-                *s = new_s;
+                *s = cached;
             }
         }
         return;
@@ -979,6 +999,9 @@ fn process_tool_string(
         if let Some(p) = path_opt {
             res.saved_files.push(p);
         }
+        let _ = fs::create_dir_all(dir);
+        let sum_path = content_addressed_summary_path(dir, &raw_hash);
+        let _ = fs::write(&sum_path, new_s.as_bytes());
         replay.insert(raw_hash, new_s.clone());
         *dirty_replay = true;
         *s = new_s;
@@ -1145,7 +1168,7 @@ pub fn get_offload_stats(app_dir: &Path) -> Value {
     if let Ok(rd) = fs::read_dir(&dir) {
         for entry in rd.flatten() {
             let p = entry.path();
-            if p.is_file() && p.file_name().and_then(|n| n.to_str()) != Some(REPLAY_INDEX_FILE) {
+            if p.is_file() && !is_internal_offload_file(&p) {
                 file_count += 1;
                 total_bytes += p.metadata().map(|m| m.len()).unwrap_or(0);
             }
@@ -1167,9 +1190,9 @@ pub fn clear_offload_files(app_dir: &Path) -> Result<Value, String> {
         for entry in rd.flatten() {
             let p = entry.path();
             if p.is_file() {
-                let is_index = p.file_name().and_then(|n| n.to_str()) == Some(REPLAY_INDEX_FILE);
+                let is_internal = is_internal_offload_file(&p);
                 let sz = p.metadata().map(|m| m.len()).unwrap_or(0);
-                if fs::remove_file(&p).is_ok() && !is_index {
+                if fs::remove_file(&p).is_ok() && !is_internal {
                     deleted += 1;
                     freed += sz;
                 }

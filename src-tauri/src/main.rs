@@ -5983,7 +5983,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
 
-        // Turn 1: fresh offload saves content-addressed file & replay-index.json
+        // Turn 1: fresh offload under `balanced` saves content-addressed file, verbatim `.summary.txt`, & replay-index.json
         let mut replay = finops_shield::OffloadReplayStore::default();
         let mut b1 = json!({
             "model": "deepseek-v4.1-flash",
@@ -5996,12 +5996,22 @@ mod tests {
         assert_eq!(r1.offloaded_count, 1);
         let summary_turn1 = b1["messages"][1]["content"].as_str().unwrap().to_string();
         assert!(summary_turn1.contains("ERROR[E0001]"));
+        assert_eq!(finops_shield::get_offload_stats(&tmp)["fileCount"].as_u64(), Some(1));
 
         // Simulate replay-index.json corruption / deletion / eviction!
         let _ = fs::remove_file(off_dir.join("replay-index.json"));
         replay.clear();
 
-        // Turn 2: big_log is now in HISTORY (before assistant). Must recover byte-identically from disk!
+        // Change offload mode/params to `aggressive` + `save_original_file: false` BEFORE Turn 2.
+        // Verbatim `.summary.txt` sidecar MUST return the exact Turn 1 summary without recomputing!
+        let cfg_changed = finops_shield::OffloadConfig {
+            mode: "aggressive".into(),
+            min_bytes: 1536,
+            save_original_file: false,
+            ..cfg.clone()
+        };
+
+        // Turn 2: big_log is now in HISTORY (before assistant). Must recover byte-identically from sidecar!
         let mut b2 = json!({
             "model": "deepseek-v4.1-flash",
             "messages": [
@@ -6011,7 +6021,7 @@ mod tests {
                 { "role": "user", "content": "fix it" }
             ]
         });
-        let r2 = finops_shield::apply_local_offload(&mut b2, "openai", &cfg, &off_dir, &mut replay);
+        let r2 = finops_shield::apply_local_offload(&mut b2, "openai", &cfg_changed, &off_dir, &mut replay);
         assert_eq!(r2.offloaded_count, 0);
         assert_eq!(r2.replayed_count, 1);
         assert_eq!(b2["messages"][1]["content"].as_str().unwrap(), summary_turn1);
@@ -6023,6 +6033,11 @@ mod tests {
         let c2 = finops_shield::apply_cache_guard(&mut b2, "openai", "sess-rec", &cg, &mut tracker);
         assert!(!c1.drift_detected);
         assert!(!c2.drift_detected);
+
+        // Verify internal files (.summary.txt & replay-index.json) are excluded from stats and deleted on clear
+        let cleared = finops_shield::clear_offload_files(&tmp).unwrap();
+        assert_eq!(cleared["deletedFiles"].as_u64(), Some(1));
+        assert_eq!(finops_shield::get_offload_stats(&tmp)["fileCount"].as_u64(), Some(0));
 
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -6197,6 +6212,120 @@ mod tests {
         assert!(skel.contains("[Source Skeleton:"));
         assert!(skel.contains("L181: pub fn major_api_180"));
         assert!(skel.contains("[Token Monitor Offload:"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_v52_gateway_live_status_endpoint_and_cli_offline_fallback() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let tmp = std::env::temp_dir().join(format!("tm-v52-livestatus-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up_port = listener.local_addr().unwrap().port();
+        let srv = std::thread::spawn(move || {
+            let mut keep_alive = Vec::new();
+            if let Ok((mut s, _)) = listener.accept() {
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut expected_total: Option<usize> = None;
+                while let Ok(n) = s.read(&mut chunk) {
+                    if n == 0 { break; }
+                    raw.extend_from_slice(&chunk[..n]);
+                    if expected_total.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let hdr = String::from_utf8_lossy(&raw[..pos]);
+                            let cl = hdr.lines().find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                if k.trim().eq_ignore_ascii_case("content-length") { v.trim().parse::<usize>().ok() } else { None }
+                            }).unwrap_or(0);
+                            expected_total = Some(pos + 4 + cl);
+                        }
+                    }
+                    if let Some(tot) = expected_total { if raw.len() >= tot { break; } }
+                }
+                let body = json!({
+                    "model": "deepseek-v4.1-flash",
+                    "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                    "usage": {"prompt_tokens": 400, "completion_tokens": 25}
+                }).to_string();
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = s.write_all(resp.as_bytes());
+                let _ = s.flush();
+                keep_alive.push(s);
+            }
+            let _ = done_rx.recv_timeout(std::time::Duration::from_secs(3));
+        });
+
+        let gw_port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let gw = gateway::GatewayHandle::new(tmp.clone(), None);
+        gw.save_config(gateway::GatewayConfig {
+            auto_start: false,
+            host: "127.0.0.1".into(),
+            port: gw_port,
+            upstreams: vec![gateway::GatewayUpstream {
+                id: "up-ls".into(),
+                name: "Mock-LS".into(),
+                protocol: "openai".into(),
+                base_url: format!("http://127.0.0.1:{up_port}/v1"),
+                api_key: String::new(),
+                api_key_enc: String::new(),
+                model_match: String::new(),
+                priority: 1,
+                enabled: true,
+            }],
+            circuit_breaker: gateway::CircuitBreakerConfig { enabled: false, ..Default::default() },
+            auto_routing: gateway::AutoRoutingConfig::default(),
+            shield: finops_shield::FinOpsShieldConfig::default(),
+        }).unwrap();
+
+        let addr = gw.start().unwrap();
+        let agent = ureq::AgentBuilder::new().try_proxy_from_env(false).build();
+        let big_log = (0..160)
+            .map(|i| if i == 80 { "ERROR: build failed".to_string() } else { format!("INFO compiling module_{i:03} ok padding_padding") })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(big_log.len() > 4096);
+
+        let r = agent
+            .post(&format!("http://{addr}/v1/chat/completions"))
+            .send_json(&json!({
+                "model": "deepseek-v4.1-flash",
+                "messages": [
+                    {"role": "user", "content": "fix"},
+                    {"role": "tool", "content": big_log}
+                ]
+            }))
+            .unwrap();
+        assert_eq!(r.status(), 200);
+
+        // Fresh CLI GatewayHandle (empty in-memory state) MUST read live /_tm/status
+        let cli_gw = gateway::GatewayHandle::new(tmp.clone(), None);
+        let live_st = cli_gw.query_live_or_offline_status();
+        assert_eq!(live_st.get("running").and_then(|x| x.as_bool()), Some(true));
+        assert_eq!(live_st.get("source").and_then(|x| x.as_str()), Some("live-gateway"));
+        assert_eq!(live_st.pointer("/metrics/totalRequests").and_then(|x| x.as_u64()), Some(1));
+        assert_eq!(live_st.pointer("/metrics/offloadCount").and_then(|x| x.as_u64()), Some(1));
+        assert!(live_st.pointer("/metrics/offloadTokensSaved").and_then(|x| x.as_i64()).unwrap_or(0) > 0);
+
+        // Stop gateway -> wait briefly for listener loop to drop socket, then fresh CLI MUST fall back to offline JSONL
+        gw.stop();
+        let _ = done_tx.send(());
+        let _ = srv.join();
+        std::thread::sleep(std::time::Duration::from_millis(120));
+
+        let off_st = cli_gw.query_live_or_offline_status();
+        assert_eq!(off_st.get("running").and_then(|x| x.as_bool()), Some(false));
+        assert_eq!(off_st.get("source").and_then(|x| x.as_str()), Some("offline-jsonl"));
+        assert_eq!(off_st.pointer("/metrics/totalRequests").and_then(|x| x.as_u64()), Some(1));
+        assert_eq!(off_st.pointer("/metrics/offloadCount").and_then(|x| x.as_u64()), Some(1));
+        assert!(off_st.pointer("/metrics/offloadTokensSaved").and_then(|x| x.as_i64()).unwrap_or(0) > 0);
 
         let _ = fs::remove_dir_all(&tmp);
     }

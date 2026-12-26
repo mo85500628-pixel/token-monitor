@@ -459,12 +459,16 @@ fn main() {
                 let results = gw.probe_all_enabled();
                 println!("{}", serde_json::to_string_pretty(&results).unwrap_or_default());
             } else if sub == "shield" {
-                let st = gw.status_json();
+                let st = gw.query_live_or_offline_status();
                 let out = json!({
+                    "running": st.get("running").cloned().unwrap_or(json!(false)),
+                    "address": st.get("address").cloned().unwrap_or(json!("")),
+                    "source": st.get("source").cloned().unwrap_or(json!("offline-jsonl")),
                     "shield": st.pointer("/config/shield").cloned().unwrap_or(Value::Null),
                     "offloadStorage": get_offload_stats(&root),
                     "metrics": {
                         "offloadCount": st.pointer("/metrics/offloadCount").cloned().unwrap_or(json!(0)),
+                        "offloadReplayedCount": st.pointer("/metrics/offloadReplayedCount").cloned().unwrap_or(json!(0)),
                         "offloadTokensSaved": st.pointer("/metrics/offloadTokensSaved").cloned().unwrap_or(json!(0)),
                         "offloadSavingsCny": st.pointer("/metrics/offloadSavingsCny").cloned().unwrap_or(json!(0.0)),
                         "cacheStabilizedCount": st.pointer("/metrics/cacheStabilizedCount").cloned().unwrap_or(json!(0)),
@@ -475,7 +479,7 @@ fn main() {
                 });
                 println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
             } else {
-                println!("{}", serde_json::to_string_pretty(&gw.status_json()).unwrap_or_default());
+                println!("{}", serde_json::to_string_pretty(&gw.query_live_or_offline_status()).unwrap_or_default());
             }
         }
         "wrapped" => {
