@@ -2349,13 +2349,8 @@ async fn cmd_gateway_offload_stats(paths: State<'_, AppPaths>) -> Result<Value, 
 }
 
 #[tauri::command]
-async fn cmd_gateway_clear_offloads(
-    paths: State<'_, AppPaths>,
-    gw: State<'_, Arc<GatewayHandle>>,
-) -> Result<Value, String> {
-    let res = finops_shield::clear_offload_files(&paths.app_dir)?;
-    gw.clear_offload_replay();
-    Ok(res)
+async fn cmd_gateway_clear_offloads(paths: State<'_, AppPaths>) -> Result<Value, String> {
+    finops_shield::clear_offload_files(&paths.app_dir)
 }
 
 #[tauri::command]
@@ -6034,10 +6029,30 @@ mod tests {
         assert!(!c1.drift_detected);
         assert!(!c2.drift_detected);
 
-        // Verify internal files (.summary.txt & replay-index.json) are excluded from stats and deleted on clear
+        // Verify clearing raw originals deletes ONLY raw files and preserves replay-index.json + .summary.txt
         let cleared = finops_shield::clear_offload_files(&tmp).unwrap();
         assert_eq!(cleared["deletedFiles"].as_u64(), Some(1));
         assert_eq!(finops_shield::get_offload_stats(&tmp)["fileCount"].as_u64(), Some(0));
+
+        // Simulate desktop restart right after clearing originals: Turn 3 MUST still recover exact Turn 1 summary!
+        replay.clear();
+        let mut b3 = json!({
+            "model": "deepseek-v4.1-flash",
+            "messages": [
+                { "role": "user", "content": "check log" },
+                { "role": "tool", "content": big_log.clone() },
+                { "role": "assistant", "content": "found error" },
+                { "role": "user", "content": "fix it" },
+                { "role": "assistant", "content": "patched" },
+                { "role": "user", "content": "verify" }
+            ]
+        });
+        let r3 = finops_shield::apply_local_offload(&mut b3, "openai", &cfg_changed, &off_dir, &mut replay);
+        assert_eq!(r3.offloaded_count, 0);
+        assert_eq!(r3.replayed_count, 1);
+        assert_eq!(b3["messages"][1]["content"].as_str().unwrap(), summary_turn1);
+        let c3 = finops_shield::apply_cache_guard(&mut b3, "openai", "sess-rec", &cg, &mut tracker);
+        assert!(!c3.drift_detected);
 
         let _ = fs::remove_dir_all(&tmp);
     }

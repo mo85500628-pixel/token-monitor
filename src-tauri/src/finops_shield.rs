@@ -1189,13 +1189,13 @@ pub fn clear_offload_files(app_dir: &Path) -> Result<Value, String> {
     if let Ok(rd) = fs::read_dir(&dir) {
         for entry in rd.flatten() {
             let p = entry.path();
-            if p.is_file() {
-                let is_internal = is_internal_offload_file(&p);
-                let sz = p.metadata().map(|m| m.len()).unwrap_or(0);
-                if fs::remove_file(&p).is_ok() && !is_internal {
-                    deleted += 1;
-                    freed += sz;
-                }
+            if !p.is_file() || is_internal_offload_file(&p) {
+                continue;
+            }
+            let sz = p.metadata().map(|m| m.len()).unwrap_or(0);
+            if fs::remove_file(&p).is_ok() {
+                deleted += 1;
+                freed += sz;
             }
         }
     }
