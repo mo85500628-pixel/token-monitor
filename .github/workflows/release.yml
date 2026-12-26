@@ -19,24 +19,23 @@ on:
         options:
           - macos-only
           - all
+      macos_runner:
+        description: "macOS runner pool"
+        required: true
+        default: "macos-15-intel"
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-latest
 
 permissions:
   contents: write
 
 jobs:
   build-macos:
-    name: macOS (${{ matrix.arch_label }})
-    runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-            arch_label: macos-arm64
-            run_tests: true
-          - target: x86_64-apple-darwin
-            arch_label: macos-x64
-            run_tests: false
+    name: macOS (arm64 + x64)
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_runner || 'macos-15-intel' }}
 
     steps:
       - name: Checkout repository
@@ -50,7 +49,7 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
 
       - name: Cache Rust build artifacts
         uses: swatinem/rust-cache@v2
@@ -72,7 +71,6 @@ jobs:
         run: npm ci
 
       - name: Run Rust unit tests
-        if: matrix.run_tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --release
 
       - name: Generate macOS .icns icon
@@ -94,41 +92,44 @@ jobs:
           iconutil -c icns "${ICONSET_DIR}" -o src-tauri/icons/icon.icns
           rm -rf "${ICONSET_DIR}"
 
-      - name: Build tm CLI (${{ matrix.target }})
-        run: cargo build --manifest-path src-tauri/Cargo.toml --release --target ${{ matrix.target }} --bin tm --no-default-features
-
-      - name: Build Tauri macOS bundle (.app & .dmg)
-        run: npx tauri build --target ${{ matrix.target }} --bundles app,dmg --config '{"bundle":{"icon":["icons/icon.icns","icons/icon.png"]}}'
-
-      - name: Package clean zero-data macOS artifacts
+      - name: Build & package dual-arch macOS artifacts (arm64 + x64)
         shell: bash
         run: |
-          BUNDLE_ROOT="src-tauri/target/${{ matrix.target }}/release/bundle"
+          set -euo pipefail
           mkdir -p dist-release
 
-          DMG_SRC="$(find "${BUNDLE_ROOT}/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)"
-          if [ -z "${DMG_SRC}" ] || [ ! -f "${DMG_SRC}" ]; then
-            echo "ERROR: .dmg not found under ${BUNDLE_ROOT}/dmg"
-            ls -laR "${BUNDLE_ROOT}" || true
-            exit 1
-          fi
-          cp "${DMG_SRC}" "dist-release/TokenMonitor-${RELEASE_TAG}-${{ matrix.arch_label }}.dmg"
+          for PAIR in "aarch64-apple-darwin:macos-arm64" "x86_64-apple-darwin:macos-x64"; do
+            TARGET="${PAIR%%:*}"
+            ARCH_LABEL="${PAIR##*:}"
+            echo "=== Building ${ARCH_LABEL} (${TARGET}) ==="
 
-          STAGE="${RUNNER_TEMP}/TokenMonitor-${RELEASE_TAG}-${{ matrix.arch_label }}"
-          rm -rf "${STAGE}"
-          mkdir -p "${STAGE}"
+            cargo build --manifest-path src-tauri/Cargo.toml --release --target "${TARGET}" --bin tm --no-default-features
+            npx tauri build --target "${TARGET}" --bundles app,dmg --config '{"bundle":{"icon":["icons/icon.icns","icons/icon.png"]}}'
 
-          APP_SRC="${BUNDLE_ROOT}/macos/Token Monitor.app"
-          if [ ! -d "${APP_SRC}" ]; then
-            APP_SRC="$(find "${BUNDLE_ROOT}/macos" -maxdepth 1 -name '*.app' | head -n 1)"
-          fi
-          ditto "${APP_SRC}" "${STAGE}/Token Monitor.app"
-          cp "src-tauri/target/${{ matrix.target }}/release/tm" "${STAGE}/tm"
-          chmod +x "${STAGE}/tm"
-          cp monitor-config.example.json "${STAGE}/"
-          cp LICENSE "${STAGE}/"
+            BUNDLE_ROOT="src-tauri/target/${TARGET}/release/bundle"
+            DMG_SRC="$(find "${BUNDLE_ROOT}/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)"
+            if [ -z "${DMG_SRC}" ] || [ ! -f "${DMG_SRC}" ]; then
+              echo "ERROR: .dmg not found under ${BUNDLE_ROOT}/dmg"
+              ls -laR "${BUNDLE_ROOT}" || true
+              exit 1
+            fi
+            cp "${DMG_SRC}" "dist-release/TokenMonitor-${RELEASE_TAG}-${ARCH_LABEL}.dmg"
 
-          cat > "${STAGE}/README-macOS.txt" <<'EOF'
+            STAGE="${RUNNER_TEMP}/TokenMonitor-${RELEASE_TAG}-${ARCH_LABEL}"
+            rm -rf "${STAGE}"
+            mkdir -p "${STAGE}"
+
+            APP_SRC="${BUNDLE_ROOT}/macos/Token Monitor.app"
+            if [ ! -d "${APP_SRC}" ]; then
+              APP_SRC="$(find "${BUNDLE_ROOT}/macos" -maxdepth 1 -name '*.app' | head -n 1)"
+            fi
+            ditto "${APP_SRC}" "${STAGE}/Token Monitor.app"
+            cp "src-tauri/target/${TARGET}/release/tm" "${STAGE}/tm"
+            chmod +x "${STAGE}/tm"
+            cp monitor-config.example.json "${STAGE}/"
+            cp LICENSE "${STAGE}/"
+
+            cat > "${STAGE}/README-macOS.txt" <<'EOF'
           Token Monitor for macOS (Zero-Data Clean Build)
           ===============================================
 
@@ -160,7 +161,9 @@ jobs:
           4. 配置与本地数据统一保存在 ~/Library/Application Support/TokenMonitor，桌面端与 CLI 自动共享。
           EOF
 
-          tar -czf "dist-release/TokenMonitor-${RELEASE_TAG}-${{ matrix.arch_label }}.tar.gz" -C "${RUNNER_TEMP}" "TokenMonitor-${RELEASE_TAG}-${{ matrix.arch_label }}"
+            tar -czf "dist-release/TokenMonitor-${RELEASE_TAG}-${ARCH_LABEL}.tar.gz" -C "${RUNNER_TEMP}" "TokenMonitor-${RELEASE_TAG}-${ARCH_LABEL}"
+          done
+
           ls -lh dist-release
 
       - name: Upload macOS artifacts to GitHub Release
