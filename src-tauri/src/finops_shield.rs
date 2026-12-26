@@ -1,8 +1,9 @@
+use crate::config::write_json_atomic;
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -170,15 +171,69 @@ pub struct CacheGuardResult {
 #[derive(Debug, Clone, Default)]
 pub struct OffloadResult {
     pub offloaded_count: u32,
+    pub replayed_count: u32,
     pub bytes_before: usize,
     pub bytes_after: usize,
     pub est_tokens_saved: i64,
     pub saved_files: Vec<String>,
 }
 
+const REPLAY_INDEX_FILE: &str = "replay-index.json";
+const REPLAY_MAX_ENTRIES: usize = 512;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct OffloadReplayStore {
+    #[serde(default)]
+    entries: HashMap<String, String>,
+    #[serde(default)]
+    order: VecDeque<String>,
+}
+
+impl OffloadReplayStore {
+    pub fn load(dir: &Path) -> Self {
+        let p = dir.join(REPLAY_INDEX_FILE);
+        fs::read_to_string(&p)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Self>(s.trim_start_matches('\u{feff}')).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, dir: &Path) {
+        let _ = fs::create_dir_all(dir);
+        let p = dir.join(REPLAY_INDEX_FILE);
+        if let Ok(val) = serde_json::to_value(self) {
+            let _ = write_json_atomic(&p, &val);
+        }
+    }
+
+    pub fn get(&self, raw_hash: &str) -> Option<&str> {
+        self.entries.get(raw_hash).map(|s| s.as_str())
+    }
+
+    pub fn insert(&mut self, raw_hash: String, compacted: String) {
+        if !self.entries.contains_key(&raw_hash) {
+            self.order.push_back(raw_hash.clone());
+        }
+        self.entries.insert(raw_hash, compacted);
+        while self.order.len() > REPLAY_MAX_ENTRIES {
+            if let Some(old) = self.order.pop_front() {
+                self.entries.remove(&old);
+            }
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+    }
+}
+
+fn sha256_full(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
 fn sha256_short(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    hex::encode(digest)[..16].to_string()
+    sha256_full(bytes)[..16].to_string()
 }
 
 fn hash_json_opt(v: Option<&Value>) -> String {
@@ -670,14 +725,60 @@ fn try_offload_text(
     Some((final_text, raw.len(), compacted.len(), saved_str))
 }
 
-/// Layer 2: Compacts ONLY the trailing latest `tool`/`function` outputs (OpenAI) or trailing
-/// `user` `tool_result` blocks (Anthropic), preserving raw originals on disk for agent lookup.
-/// Never touches earlier history turns, user prompts, assistant messages, or source code.
+fn process_tool_string(
+    s: &mut String,
+    is_trailing: bool,
+    cfg: &OffloadConfig,
+    dir: &Path,
+    replay: &mut OffloadReplayStore,
+    res: &mut OffloadResult,
+    dirty_replay: &mut bool,
+) {
+    if s.contains("[Token Monitor Offload:") {
+        return;
+    }
+    let raw_hash = sha256_full(s.as_bytes());
+    if let Some(cached) = replay.get(&raw_hash) {
+        let before = s.len();
+        let after = cached.len();
+        if after < before {
+            res.replayed_count += 1;
+            res.bytes_before += before;
+            res.bytes_after += after;
+            res.est_tokens_saved += ((before.saturating_sub(after)) as f64 / 3.5).round() as i64;
+            *s = cached.to_string();
+        }
+        return;
+    }
+    if !is_trailing {
+        // Never compress an earlier history message that was not already offloaded in an earlier turn.
+        return;
+    }
+    if let Some((new_s, before, _after, path_opt)) = try_offload_text(s, cfg, dir) {
+        let after = new_s.len();
+        res.offloaded_count += 1;
+        res.bytes_before += before;
+        res.bytes_after += after;
+        res.est_tokens_saved += ((before.saturating_sub(after)) as f64 / 3.5).round() as i64;
+        if let Some(p) = path_opt {
+            res.saved_files.push(p);
+        }
+        replay.insert(raw_hash, new_s.clone());
+        *dirty_replay = true;
+        *s = new_s;
+    }
+}
+
+/// Layer 2: Deterministic multi-turn Local Offloading.
+/// - Earlier history messages: ONLY replaced if their exact raw SHA-256 hits `replay` (byte-stable KV cache!).
+/// - Trailing latest tool outputs: reuses `replay` on hit, otherwise compresses non-code verbose logs/JSON
+///   and stores the exact summary into `replay` + raw original on disk for agent Read/Grep.
 pub fn apply_local_offload(
     body: &mut Value,
     protocol: &str,
     cfg: &OffloadConfig,
     dir: &Path,
+    replay: &mut OffloadReplayStore,
 ) -> OffloadResult {
     let mut res = OffloadResult::default();
     if cfg.mode.trim().eq_ignore_ascii_case("off") {
@@ -690,41 +791,27 @@ pub fn apply_local_offload(
         return res;
     }
 
+    let mut dirty_replay = false;
+    let total = msgs.len();
+
     if protocol.eq_ignore_ascii_case("anthropic") {
-        // Only inspect trailing user message containing tool_result blocks
-        if let Some(last) = msgs.last_mut() {
-            if last.get("role").and_then(|x| x.as_str()) == Some("user") {
-                if let Some(Value::Array(blocks)) = last.get_mut("content") {
-                    for b in blocks.iter_mut() {
-                        if b.get("type").and_then(|x| x.as_str()) != Some("tool_result") {
-                            continue;
-                        }
-                        if let Some(Value::String(s)) = b.get_mut("content") {
-                            if let Some((new_s, before, _after, path_opt)) = try_offload_text(s, cfg, dir) {
-                                res.offloaded_count += 1;
-                                res.bytes_before += before;
-                                res.bytes_after += new_s.len();
-                                res.est_tokens_saved += ((before.saturating_sub(new_s.len())) as f64 / 3.5).round() as i64;
-                                if let Some(p) = path_opt {
-                                    res.saved_files.push(p);
-                                }
-                                *s = new_s;
-                            }
-                        } else if let Some(Value::Array(inner)) = b.get_mut("content") {
-                            for sub in inner.iter_mut() {
-                                if sub.get("type").and_then(|x| x.as_str()) == Some("text") {
-                                    if let Some(Value::String(s)) = sub.get_mut("text") {
-                                        if let Some((new_s, before, _after, path_opt)) = try_offload_text(s, cfg, dir) {
-                                            res.offloaded_count += 1;
-                                            res.bytes_before += before;
-                                            res.bytes_after += new_s.len();
-                                            res.est_tokens_saved += ((before.saturating_sub(new_s.len())) as f64 / 3.5).round() as i64;
-                                            if let Some(p) = path_opt {
-                                                res.saved_files.push(p);
-                                            }
-                                            *s = new_s;
-                                        }
-                                    }
+        for (idx, msg) in msgs.iter_mut().enumerate() {
+            if msg.get("role").and_then(|x| x.as_str()) != Some("user") {
+                continue;
+            }
+            let is_trailing = idx + 1 == total;
+            if let Some(Value::Array(blocks)) = msg.get_mut("content") {
+                for b in blocks.iter_mut() {
+                    if b.get("type").and_then(|x| x.as_str()) != Some("tool_result") {
+                        continue;
+                    }
+                    if let Some(Value::String(s)) = b.get_mut("content") {
+                        process_tool_string(s, is_trailing, cfg, dir, replay, &mut res, &mut dirty_replay);
+                    } else if let Some(Value::Array(inner)) = b.get_mut("content") {
+                        for sub in inner.iter_mut() {
+                            if sub.get("type").and_then(|x| x.as_str()) == Some("text") {
+                                if let Some(Value::String(s)) = sub.get_mut("text") {
+                                    process_tool_string(s, is_trailing, cfg, dir, replay, &mut res, &mut dirty_replay);
                                 }
                             }
                         }
@@ -733,27 +820,31 @@ pub fn apply_local_offload(
             }
         }
     } else {
-        // OpenAI / compatible: walk backwards from the end ONLY through contiguous tool/function messages
-        for msg in msgs.iter_mut().rev() {
+        // Compute start index of contiguous trailing tool/function messages
+        let mut trailing_start = total;
+        for msg in msgs.iter().rev() {
             let role = msg.get("role").and_then(|x| x.as_str()).unwrap_or("");
-            if role != "tool" && role != "function" {
+            if role == "tool" || role == "function" {
+                trailing_start -= 1;
+            } else {
                 break;
             }
+        }
+        for (idx, msg) in msgs.iter_mut().enumerate() {
+            let role = msg.get("role").and_then(|x| x.as_str()).unwrap_or("");
+            if role != "tool" && role != "function" {
+                continue;
+            }
+            let is_trailing = idx >= trailing_start;
             if let Some(Value::String(s)) = msg.get_mut("content") {
-                if let Some((new_s, before, _after, path_opt)) = try_offload_text(s, cfg, dir) {
-                    res.offloaded_count += 1;
-                    res.bytes_before += before;
-                    res.bytes_after += new_s.len();
-                    res.est_tokens_saved += ((before.saturating_sub(new_s.len())) as f64 / 3.5).round() as i64;
-                    if let Some(p) = path_opt {
-                        res.saved_files.push(p);
-                    }
-                    *s = new_s;
-                }
+                process_tool_string(s, is_trailing, cfg, dir, replay, &mut res, &mut dirty_replay);
             }
         }
     }
 
+    if dirty_replay {
+        replay.save(dir);
+    }
     res
 }
 
@@ -815,6 +906,15 @@ pub fn matches_aux_intent(
     if last_user.trim().is_empty() {
         return false;
     }
+    if !cfg.lock_flagship_when_tools_present && has_tools {
+        const CODING_VERBS: &[&str] = &[
+            "修改", "改一下", "重构", "修复", "debug", "实现", "编译", "运行", "测试", "删除", "写入",
+            "edit", "fix", "refactor", "implement", "build", "run", "write", "delete",
+        ];
+        if CODING_VERBS.iter().any(|v| last_user.contains(v)) {
+            return false;
+        }
+    }
     cfg.intent_keywords
         .split(',')
         .map(|s| s.trim().to_lowercase())
@@ -833,7 +933,7 @@ pub fn get_offload_stats(app_dir: &Path) -> Value {
     if let Ok(rd) = fs::read_dir(&dir) {
         for entry in rd.flatten() {
             let p = entry.path();
-            if p.is_file() {
+            if p.is_file() && p.file_name().and_then(|n| n.to_str()) != Some(REPLAY_INDEX_FILE) {
                 file_count += 1;
                 total_bytes += p.metadata().map(|m| m.len()).unwrap_or(0);
             }
@@ -855,8 +955,9 @@ pub fn clear_offload_files(app_dir: &Path) -> Result<Value, String> {
         for entry in rd.flatten() {
             let p = entry.path();
             if p.is_file() {
+                let is_index = p.file_name().and_then(|n| n.to_str()) == Some(REPLAY_INDEX_FILE);
                 let sz = p.metadata().map(|m| m.len()).unwrap_or(0);
-                if fs::remove_file(&p).is_ok() {
+                if fs::remove_file(&p).is_ok() && !is_index {
                     deleted += 1;
                     freed += sz;
                 }

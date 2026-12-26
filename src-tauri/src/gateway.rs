@@ -2,7 +2,7 @@ use crate::alerts::AlertDispatcher;
 use crate::config::{write_json_atomic, MonitorConfig};
 use crate::finops_shield::{
     apply_cache_guard, apply_local_offload, matches_aux_intent, offload_dir, FinOpsShieldConfig,
-    SessionPrefixState,
+    OffloadReplayStore, SessionPrefixState,
 };
 use crate::platform::{protect_secret, unprotect_secret};
 use crate::pricing::{calculate_pricing, get_record_group, round2};
@@ -212,6 +212,8 @@ pub struct GatewayEvent {
     #[serde(default)]
     pub offload_savings_cny: f64,
     #[serde(default)]
+    pub offload_replayed_count: u32,
+    #[serde(default)]
     pub cache_drift_detected: bool,
     #[serde(default)]
     pub cache_drift_reason: String,
@@ -240,6 +242,7 @@ struct GatewayRuntimeState {
     aux_routed_count: u64,
     estimated_savings_cny: f64,
     offload_count: u64,
+    offload_replayed_count: u64,
     offload_tokens_saved: i64,
     offload_savings_cny: f64,
     cache_stabilized_count: u64,
@@ -262,6 +265,7 @@ pub struct GatewayHandle {
     config: Arc<Mutex<GatewayConfig>>,
     monitor_cfg: Arc<Mutex<Option<MonitorConfig>>>,
     alerts: Arc<Mutex<Option<Arc<AlertDispatcher>>>>,
+    replay_store: Arc<Mutex<OffloadReplayStore>>,
     state: Arc<Mutex<GatewayRuntimeState>>,
     bound_addr: Arc<Mutex<String>>,
 }
@@ -269,14 +273,22 @@ pub struct GatewayHandle {
 impl GatewayHandle {
     pub fn new(app_dir: PathBuf, mon_cfg: Option<MonitorConfig>) -> Self {
         let gw_cfg = load_gateway_config(&app_dir);
+        let replay = OffloadReplayStore::load(&offload_dir(&app_dir));
         Self {
             app_dir,
             running: Arc::new(AtomicBool::new(false)),
             config: Arc::new(Mutex::new(gw_cfg)),
             monitor_cfg: Arc::new(Mutex::new(mon_cfg)),
             alerts: Arc::new(Mutex::new(None)),
+            replay_store: Arc::new(Mutex::new(replay)),
             state: Arc::new(Mutex::new(GatewayRuntimeState::default())),
             bound_addr: Arc::new(Mutex::new(String::new())),
+        }
+    }
+
+    pub fn clear_offload_replay(&self) {
+        if let Ok(mut r) = self.replay_store.lock() {
+            r.clear();
         }
     }
 
@@ -375,6 +387,7 @@ impl GatewayHandle {
         let config = self.config.clone();
         let monitor_cfg = self.monitor_cfg.clone();
         let alerts_arc = self.alerts.clone();
+        let replay_arc = self.replay_store.clone();
         let state = self.state.clone();
         let app_dir = self.app_dir.clone();
         let log_path = self.app_dir.join("data").join("gateway-events.jsonl");
@@ -389,11 +402,12 @@ impl GatewayHandle {
                         let cfg_arc = config.clone();
                         let mon_arc = monitor_cfg.clone();
                         let al_arc = alerts_arc.clone();
+                        let rp_arc = replay_arc.clone();
                         let st_arc = state.clone();
                         let ad = app_dir.clone();
                         let lp = log_path.clone();
                         thread::spawn(move || {
-                            handle_connection(stream, cfg_arc, mon_arc, al_arc, st_arc, ad, lp);
+                            handle_connection(stream, cfg_arc, mon_arc, al_arc, rp_arc, st_arc, ad, lp);
                         });
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -606,6 +620,7 @@ impl GatewayHandle {
             aux_routed,
             est_savings,
             offload_cnt,
+            offload_replayed,
             offload_tok,
             offload_sav,
             cache_stab,
@@ -685,6 +700,7 @@ impl GatewayHandle {
                 st.aux_routed_count,
                 round2(st.estimated_savings_cny),
                 st.offload_count,
+                st.offload_replayed_count,
                 st.offload_tokens_saved,
                 round2(st.offload_savings_cny),
                 st.cache_stabilized_count,
@@ -697,7 +713,7 @@ impl GatewayHandle {
                 lb,
             )
         } else {
-            (0, 0, 0, 0, 0, 0, 0.0, 0, 0, 0.0, 0, 0, 0, 0.0, 0, 0.0, Vec::new(), Vec::new())
+            (0, 0, 0, 0, 0, 0, 0.0, 0, 0, 0, 0.0, 0, 0, 0, 0.0, 0, 0.0, Vec::new(), Vec::new())
         };
 
         let combined_savings = round2(est_savings + offload_sav);
@@ -720,6 +736,7 @@ impl GatewayHandle {
                 "auxRoutedCount": aux_routed,
                 "estimatedSavingsCny": est_savings,
                 "offloadCount": offload_cnt,
+                "offloadReplayedCount": offload_replayed,
                 "offloadTokensSaved": offload_tok,
                 "offloadSavingsCny": offload_sav,
                 "cacheStabilizedCount": cache_stab,
@@ -1031,8 +1048,13 @@ fn record_event_and_persist(
             }
             st.estimated_savings_cny += ev.saved_cost_cny;
         }
+        if ev.offload_replayed_count > 0 {
+            st.offload_replayed_count += ev.offload_replayed_count as u64;
+        }
         if ev.tokens_saved_offload > 0 {
-            st.offload_count += 1;
+            if ev.offload_replayed_count == 0 {
+                st.offload_count += 1;
+            }
             st.offload_tokens_saved += ev.tokens_saved_offload;
             st.offload_savings_cny += ev.offload_savings_cny;
         }
@@ -1168,6 +1190,7 @@ fn handle_connection(
     cfg_arc: Arc<Mutex<GatewayConfig>>,
     mon_arc: Arc<Mutex<Option<MonitorConfig>>>,
     alerts_arc: Arc<Mutex<Option<Arc<AlertDispatcher>>>>,
+    replay_arc: Arc<Mutex<OffloadReplayStore>>,
     state: Arc<Mutex<GatewayRuntimeState>>,
     app_dir: PathBuf,
     log_path: PathBuf,
@@ -1335,6 +1358,7 @@ fn handle_connection(
                 saved_cost_cny: 0.0,
                 tokens_saved_offload: 0,
                 offload_savings_cny: 0.0,
+                offload_replayed_count: 0,
                 cache_drift_detected: false,
                 cache_drift_reason: String::new(),
                 cache_breakpoints_injected: 0,
@@ -1372,6 +1396,7 @@ fn handle_connection(
     let mut forward_body = req.body.clone();
     let mut body_dirty = false;
     let mut offload_tokens_saved = 0i64;
+    let mut offload_replayed_count = 0u32;
     let mut cache_drift_detected = false;
     let mut cache_drift_reason = String::new();
     let mut cache_breakpoints_injected = 0u32;
@@ -1379,7 +1404,21 @@ fn handle_connection(
 
     if req.method == "POST" {
         if let Some(ref mut bj) = body_json {
-            // Layer 1: Cache Guard (deterministic tool order + Anthropic cache_control + prefix drift)
+            // Layer 2 FIRST: Deterministic Multi-Turn Local Offloading (replays prior summaries identically
+            // so history prefix stays byte-stable; compresses trailing non-code tool outputs).
+            let off_dir = offload_dir(&app_dir);
+            let off_res = if let Ok(mut replay) = replay_arc.lock() {
+                apply_local_offload(bj, &protocol, &gw_cfg.shield.offload, &off_dir, &mut replay)
+            } else {
+                Default::default()
+            };
+            if off_res.offloaded_count > 0 || off_res.replayed_count > 0 {
+                body_dirty = true;
+                offload_tokens_saved = off_res.est_tokens_saved;
+                offload_replayed_count = off_res.replayed_count;
+            }
+
+            // Layer 1 SECOND: Cache Guard runs on the exact post-offload wire payload sent upstream.
             let cg_res = if let Ok(mut st) = state.lock() {
                 apply_cache_guard(bj, &protocol, &session, &gw_cfg.shield.cache_guard, &mut st.prefix_tracker)
             } else {
@@ -1395,14 +1434,6 @@ fn handle_connection(
             }
             cache_drift_detected = cg_res.drift_detected;
             cache_drift_reason = cg_res.drift_reason;
-
-            // Layer 2: Local Offloading (only trailing latest non-code tool outputs)
-            let off_dir = offload_dir(&app_dir);
-            let off_res = apply_local_offload(bj, &protocol, &gw_cfg.shield.offload, &off_dir);
-            if off_res.offloaded_count > 0 {
-                body_dirty = true;
-                offload_tokens_saved = off_res.est_tokens_saved;
-            }
         }
 
         let ar = &gw_cfg.auto_routing;
@@ -1671,6 +1702,7 @@ fn handle_connection(
             saved_cost_cny: 0.0,
             tokens_saved_offload: 0,
             offload_savings_cny: 0.0,
+            offload_replayed_count: 0,
             cache_drift_detected,
             cache_drift_reason,
             cache_breakpoints_injected,
@@ -1837,6 +1869,7 @@ fn handle_connection(
         saved_cost_cny,
         tokens_saved_offload: offload_tokens_saved,
         offload_savings_cny,
+        offload_replayed_count,
         cache_drift_detected,
         cache_drift_reason,
         cache_breakpoints_injected,

@@ -2349,8 +2349,13 @@ async fn cmd_gateway_offload_stats(paths: State<'_, AppPaths>) -> Result<Value, 
 }
 
 #[tauri::command]
-async fn cmd_gateway_clear_offloads(paths: State<'_, AppPaths>) -> Result<Value, String> {
-    finops_shield::clear_offload_files(&paths.app_dir)
+async fn cmd_gateway_clear_offloads(
+    paths: State<'_, AppPaths>,
+    gw: State<'_, Arc<GatewayHandle>>,
+) -> Result<Value, String> {
+    let res = finops_shield::clear_offload_files(&paths.app_dir)?;
+    gw.clear_offload_replay();
+    Ok(res)
 }
 
 #[tauri::command]
@@ -5605,7 +5610,8 @@ mod tests {
             ]
         });
 
-        let res = finops_shield::apply_local_offload(&mut body, "openai", &cfg, &off_dir);
+        let mut replay = finops_shield::OffloadReplayStore::default();
+        let res = finops_shield::apply_local_offload(&mut body, "openai", &cfg, &off_dir, &mut replay);
         assert_eq!(res.offloaded_count, 1);
         assert!(res.est_tokens_saved > 500);
         assert_eq!(res.saved_files.len(), 1);
@@ -5738,6 +5744,186 @@ mod tests {
         let st = gw.status_json();
         assert_eq!(st.pointer("/metrics/auxRoutedCount").and_then(|x| x.as_u64()), Some(1));
         assert_eq!(st.pointer("/metrics/failoverCount").and_then(|x| x.as_u64()), Some(2));
+
+        gw.stop();
+        let _ = done_tx.send(());
+        let _ = srv.join();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_v52_multiturn_replay_consistency_and_savings_benchmark() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let tmp = std::env::temp_dir().join(format!("tm-v52-replay-bench-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let captured_bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+        let cap_bg = captured_bodies.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up_port = listener.local_addr().unwrap().port();
+        let srv = std::thread::spawn(move || {
+            let mut keep_alive = Vec::new();
+            for conn in listener.incoming().take(10) {
+                let Ok(mut s) = conn else { break };
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 8192];
+                let mut expected_total: Option<usize> = None;
+                while let Ok(n) = s.read(&mut chunk) {
+                    if n == 0 { break; }
+                    raw.extend_from_slice(&chunk[..n]);
+                    if expected_total.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let hdr = String::from_utf8_lossy(&raw[..pos]);
+                            let cl = hdr.lines().find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                if k.trim().eq_ignore_ascii_case("content-length") { v.trim().parse::<usize>().ok() } else { None }
+                            }).unwrap_or(0);
+                            expected_total = Some(pos + 4 + cl);
+                        }
+                    }
+                    if let Some(tot) = expected_total { if raw.len() >= tot { break; } }
+                }
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    cap_bg.lock().unwrap().push(String::from_utf8_lossy(&raw[pos + 4..]).to_string());
+                }
+                let body = json!({
+                    "model": "deepseek-v4.1-flash",
+                    "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                    "usage": {"prompt_tokens": 500, "completion_tokens": 20}
+                }).to_string();
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = s.write_all(resp.as_bytes());
+                let _ = s.flush();
+                keep_alive.push(s);
+            }
+            let _ = done_rx.recv_timeout(std::time::Duration::from_secs(3));
+        });
+
+        let gw_port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let gw = gateway::GatewayHandle::new(tmp.clone(), None);
+        gw.save_config(gateway::GatewayConfig {
+            auto_start: false,
+            host: "127.0.0.1".into(),
+            port: gw_port,
+            upstreams: vec![gateway::GatewayUpstream {
+                id: "up-bench".into(),
+                name: "Mock-Bench".into(),
+                protocol: "openai".into(),
+                base_url: format!("http://127.0.0.1:{up_port}/v1"),
+                api_key: String::new(),
+                api_key_enc: String::new(),
+                model_match: String::new(),
+                priority: 1,
+                enabled: true,
+            }],
+            circuit_breaker: gateway::CircuitBreakerConfig { enabled: false, ..Default::default() },
+            auto_routing: gateway::AutoRoutingConfig::default(),
+            shield: finops_shield::FinOpsShieldConfig::default(),
+        }).unwrap();
+
+        let addr = gw.start().unwrap();
+        let agent = ureq::AgentBuilder::new().try_proxy_from_env(false).build();
+
+        // Build realistic payloads: 25KB build log, 12KB Rust source file, 20KB JSON array (120 items, 1 anomaly)
+        let mut log_lines = Vec::new();
+        for i in 0..320 {
+            if i == 160 {
+                log_lines.push("ERROR[E0425]: cannot find value `missing_var` in this scope".to_string());
+            } else {
+                log_lines.push(format!("INFO compiling crate mod_{i:03} ... done [100%] verbose_status_output_padding"));
+            }
+        }
+        let big_log = log_lines.join("\n");
+        let big_src = (0..180)
+            .map(|i| format!("pub fn compute_item_{i}(val: i64) -> i64 {{ let tmp = val * 3; tmp + {i} }}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let big_json = serde_json::to_string(
+            &(0..120)
+                .map(|i| {
+                    if i == 77 {
+                        json!({"id": i, "status": "error", "detail": "CRITICAL_TIMEOUT_IN_WORKER_77"})
+                    } else {
+                        json!({"id": i, "status": "ok", "detail": "normal healthy record payload padding padding padding"})
+                    }
+                })
+                .collect::<Vec<_>>()
+        ).unwrap();
+
+        let mut messages: Vec<Value> = vec![json!({"role": "user", "content": "fix the build error"})];
+        let mut raw_total_bytes = 0usize;
+        let mut wire_total_bytes = 0usize;
+
+        for turn in 1..=10 {
+            match turn {
+                1 => {
+                    messages.push(json!({"role": "tool", "content": big_log.clone()}));
+                }
+                3 => {
+                    messages.push(json!({"role": "assistant", "content": "reading source file"}));
+                    messages.push(json!({"role": "tool", "content": big_src.clone()}));
+                }
+                5 => {
+                    messages.push(json!({"role": "assistant", "content": "checking json records"}));
+                    messages.push(json!({"role": "tool", "content": big_json.clone()}));
+                }
+                _ => {
+                    messages.push(json!({"role": "assistant", "content": format!("step {turn} done")}));
+                    messages.push(json!({"role": "user", "content": format!("continue step {turn}")}));
+                }
+            }
+            let payload = json!({
+                "model": "deepseek-v4.1-flash",
+                "messages": messages
+            });
+            raw_total_bytes += serde_json::to_vec(&payload).unwrap().len();
+            let resp = agent
+                .post(&format!("http://{addr}/v1/chat/completions"))
+                .set("X-TM-Session", "sess-replay-10t")
+                .send_json(&payload)
+                .unwrap();
+            assert_eq!(resp.status(), 200);
+        }
+
+        let captured = captured_bodies.lock().unwrap().clone();
+        assert_eq!(captured.len(), 10);
+        for (i, body_str) in captured.iter().enumerate() {
+            wire_total_bytes += body_str.len();
+            let v: Value = serde_json::from_str(body_str).unwrap();
+            let msgs = v["messages"].as_array().unwrap();
+            // Turn 1 log must ALWAYS keep ERROR[E0425]
+            let log_txt = msgs[1]["content"].as_str().unwrap();
+            assert!(log_txt.contains("ERROR[E0425]"), "Turn {} lost ERROR[E0425]", i + 1);
+            // Turn 3+ source file must remain 100% untouched
+            if i >= 2 {
+                assert_eq!(msgs[5]["content"].as_str().unwrap(), big_src, "Turn {} altered source code!", i + 1);
+            }
+            // Turn 5+ JSON anomaly must be preserved
+            if i >= 4 {
+                assert!(body_str.contains("CRITICAL_TIMEOUT_IN_WORKER_77"), "Turn {} lost JSON anomaly", i + 1);
+            }
+        }
+
+        let st = gw.status_json();
+        let m = &st["metrics"];
+        let reduction_pct = (1.0 - (wire_total_bytes as f64 / raw_total_bytes as f64)) * 100.0;
+        let offload_cnt = m.get("offloadCount").and_then(|x| x.as_u64()).unwrap_or(0);
+        let replayed_cnt = m.get("offloadReplayedCount").and_then(|x| x.as_u64()).unwrap_or(0);
+        let drift_cnt = m.get("cacheDriftCount").and_then(|x| x.as_u64()).unwrap_or(0);
+        let saved_tok = m.get("offloadTokensSaved").and_then(|x| x.as_i64()).unwrap_or(0);
+        println!(
+            "[v5.2 Multi-Turn Shield Benchmark] raw={}B | wire={}B | reduction={:.1}% | offloads={} | replayed={} | savedTokens={} | cacheDrift={}",
+            raw_total_bytes, wire_total_bytes, reduction_pct, offload_cnt, replayed_cnt, saved_tok, drift_cnt
+        );
+
+        assert_eq!(drift_cnt, 0, "Expected ZERO KV-cache prefix drift across 10 turns!");
+        assert!(reduction_pct >= 60.0, "Expected >= 60% wire byte reduction, got {reduction_pct:.1}%");
+        assert!(replayed_cnt >= 14, "Expected >= 14 replayed offloads (9x log + 5x json), got {replayed_cnt}");
 
         gw.stop();
         let _ = done_tx.send(());

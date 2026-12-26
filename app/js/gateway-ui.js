@@ -186,7 +186,7 @@ function renderGatewayStatus(st, hydrateForm = false) {
     shKpi.innerHTML = `
       <div class="kpi"><div class="kpi-label">综合节省金额（路由 + 压缩）</div><div class="kpi-val num" style="color:var(--green)">${fmtCny(m.totalCombinedSavingsCny ?? m.estimatedSavingsCny ?? 0)}</div><div class="kpi-sub">路由 ${fmtCny(m.estimatedSavingsCny || 0)} · 落盘压缩 ${fmtCny(m.offloadSavingsCny || 0)}</div></div>
       <div class="kpi"><div class="kpi-label">缓存保活优化 / 前缀漂移</div><div class="kpi-val num">${m.cacheStabilizedCount || 0} <span style="font-size:14px;color:${(m.cacheDriftCount || 0) > 0 ? 'var(--orange)' : 'var(--fg-tertiary)'}">/ ${m.cacheDriftCount || 0}</span></div><div class="kpi-sub">确定性排序 + Anthropic 断点保活</div></div>
-      <div class="kpi"><div class="kpi-label">原件落盘压缩次数</div><div class="kpi-val num">${m.offloadCount || 0}</div><div class="kpi-sub">已省估算 ${fmtNum(m.offloadTokensSaved || 0)} Tokens</div></div>
+      <div class="kpi"><div class="kpi-label">原件落盘 / 多轮一致回放</div><div class="kpi-val num">${m.offloadCount || 0} <span style="font-size:14px;color:var(--green)">/ ${m.offloadReplayedCount || 0}</span></div><div class="kpi-sub">累计省估算 ${fmtNum(m.offloadTokensSaved || 0)} Tokens（零打碎缓存）</div></div>
       <div class="kpi"><div class="kpi-label">辅助意图分流 / 预算降级</div><div class="kpi-val num">${m.auxRoutedCount || 0} / ${m.budgetDowngradedCount || 0}</div><div class="kpi-sub">带工具主轮次自动锁死旗舰模型</div></div>
     `;
   }
