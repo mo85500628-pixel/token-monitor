@@ -771,6 +771,15 @@ fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, String> {
         }
     }
 
+    if headers
+        .get("expect")
+        .map(|v| v.to_ascii_lowercase().contains("100-continue"))
+        .unwrap_or(false)
+    {
+        let _ = reader.get_mut().write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+        let _ = reader.get_mut().flush();
+    }
+
     let mut body = Vec::new();
     let is_chunked = headers
         .get("transfer-encoding")
@@ -1420,6 +1429,7 @@ fn handle_connection(
                     | "content-length"
                     | "transfer-encoding"
                     | "connection"
+                    | "expect"
                     | "accept-encoding"
                     | "x-tm-session"
                     | "x-tm-project"
@@ -1616,9 +1626,14 @@ fn handle_connection(
     }
 
     let latency_ms = t_start.elapsed().as_millis() as u64;
-    let gen_secs = (latency_ms.saturating_sub(ttft_ms).max(1) as f64) / 1000.0;
     let tps = if outp > 0 {
-        ((outp as f64 / gen_secs) * 10.0).round() / 10.0
+        let gen_ms = if is_sse {
+            let delta = latency_ms.saturating_sub(ttft_ms);
+            if delta >= 20 { delta } else { latency_ms.max(1) }
+        } else {
+            latency_ms.max(1)
+        };
+        ((outp as f64 / (gen_ms as f64 / 1000.0)) * 10.0).round() / 10.0
     } else {
         0.0
     };

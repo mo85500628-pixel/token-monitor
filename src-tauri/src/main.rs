@@ -5358,4 +5358,139 @@ mod tests {
         assert!(count >= 3, "Expected >= 3 webhook HTTP calls (budget + test + breaker), got {count}");
         let _ = fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn test_v51_gateway_expect_100_continue_and_tps() {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+
+        let tmp = std::env::temp_dir().join(format!("tm-v51-100c-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let saw_expect_header = Arc::new(Mutex::new(false));
+        let saw_clone = saw_expect_header.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up_port = listener.local_addr().unwrap().port();
+        let srv = std::thread::spawn(move || {
+            let mut keep_alive = Vec::new();
+            if let Ok((mut s, _)) = listener.accept() {
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut expected_total: Option<usize> = None;
+                while let Ok(n) = s.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&chunk[..n]);
+                    if expected_total.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let hdr = String::from_utf8_lossy(&raw[..pos]);
+                            if hdr.to_ascii_lowercase().contains("expect:") {
+                                *saw_clone.lock().unwrap() = true;
+                            }
+                            let cl = hdr
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        v.trim().parse::<usize>().ok()
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .unwrap_or(0);
+                            expected_total = Some(pos + 4 + cl);
+                        }
+                    }
+                    if let Some(tot) = expected_total {
+                        if raw.len() >= tot {
+                            break;
+                        }
+                    }
+                }
+                // Simulate 120ms non-streaming upstream generation latency
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                let body = json!({
+                    "model": "test-fast",
+                    "choices": [{"message": {"role": "assistant", "content": "OK"}}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 12}
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+                let _ = s.flush();
+                keep_alive.push(s);
+            }
+            let _ = done_rx.recv_timeout(std::time::Duration::from_secs(3));
+        });
+
+        let gw_port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let gw = gateway::GatewayHandle::new(tmp.clone(), None);
+        gw.save_config(gateway::GatewayConfig {
+            auto_start: false,
+            host: "127.0.0.1".into(),
+            port: gw_port,
+            upstreams: vec![gateway::GatewayUpstream {
+                id: "up-100c".into(),
+                name: "Mock-100c".into(),
+                protocol: "openai".into(),
+                base_url: format!("http://127.0.0.1:{up_port}/v1"),
+                api_key: String::new(),
+                api_key_enc: String::new(),
+                model_match: String::new(),
+                priority: 1,
+                enabled: true,
+            }],
+            circuit_breaker: gateway::CircuitBreakerConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            auto_routing: gateway::AutoRoutingConfig::default(),
+        })
+        .unwrap();
+
+        let addr = gw.start().unwrap();
+        let payload = r#"{"model":"test-fast","messages":[{"role":"user","content":"hi"}]}"#;
+        let mut client = TcpStream::connect(&addr).unwrap();
+        client.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+        let head = format!(
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
+            payload.len()
+        );
+        client.write_all(head.as_bytes()).unwrap();
+        client.flush().unwrap();
+
+        // Must immediately receive 100 Continue BEFORE sending body
+        let mut cont_buf = [0u8; 64];
+        let n = client.read(&mut cont_buf).unwrap();
+        let cont_txt = String::from_utf8_lossy(&cont_buf[..n]);
+        assert!(cont_txt.starts_with("HTTP/1.1 100 Continue"), "Expected 100 Continue, got: {cont_txt}");
+
+        client.write_all(payload.as_bytes()).unwrap();
+        client.flush().unwrap();
+
+        let mut resp_txt = String::new();
+        let _ = client.read_to_string(&mut resp_txt);
+        assert!(resp_txt.starts_with("HTTP/1.1 200 OK"), "Expected 200 OK, got: {resp_txt}");
+        assert!(!*saw_expect_header.lock().unwrap(), "Gateway must strip Expect header when forwarding");
+
+        let st = gw.status_json();
+        let ev = &st["recentEvents"][0];
+        let latency_ms = ev.get("latencyMs").and_then(|x| x.as_u64()).unwrap_or(0);
+        let tps = ev.get("tps").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        assert!(latency_ms >= 100, "Expected latency >= 100ms, got {latency_ms}");
+        assert!(tps > 0.0 && tps < 200.0, "Non-streaming TPS must use latency_ms (got {tps} for 12 tok / {latency_ms}ms)");
+
+        gw.stop();
+        let _ = done_tx.send(());
+        let _ = srv.join();
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }
