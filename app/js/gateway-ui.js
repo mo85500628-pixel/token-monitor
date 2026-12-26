@@ -120,6 +120,9 @@ function collectGatewayConfigFromDom() {
     autoStart: Boolean(document.getElementById('gwAutoStart')?.checked),
     host: (document.getElementById('gwHost')?.value || '127.0.0.1').trim(),
     port: Number(document.getElementById('gwPort')?.value || 8641),
+    requireLocalAuth: Boolean(document.getElementById('gwRequireLocalAuth')?.checked),
+    localAuthToken: (document.getElementById('gwLocalAuthToken')?.value || '').trim(),
+    localAuthTokenEnc: '',
     upstreams,
     circuitBreaker: {
       enabled: Boolean(document.getElementById('gwCbEnabled')?.checked),
@@ -149,7 +152,7 @@ function collectGatewayConfigFromDom() {
         mode: document.getElementById('shOffloadMode')?.value || 'balanced',
         minBytes: Number(document.getElementById('shOffloadMinBytes')?.value || 3072),
         saveOriginalFile: Boolean(document.getElementById('shOffloadSaveFile')?.checked ?? true),
-        retentionHours: Number(document.getElementById('shOffloadTtl')?.value || 48),
+        retentionHours: Number(document.getElementById('shOffloadTtl')?.value || 24),
         skipSourceCode: Boolean(document.getElementById('shOffloadSkipCode')?.checked ?? true),
         largeCodeMinBytes: Math.max(0, Number(document.getElementById('shOffloadLargeCodeBytes')?.value ?? 24576)),
         redactSecrets: Boolean(document.getElementById('shOffloadRedactSecrets')?.checked ?? true),
@@ -206,9 +209,9 @@ function renderGatewayStatus(st, hydrateForm = false) {
     const rereadPct = Number(m.offloadReReadRatePct ?? 0);
     const rereadColor = rereadPct > 5 ? 'var(--orange)' : 'var(--green)';
     shKpi.innerHTML = `
-      <div class="kpi"><div class="kpi-label">综合节省金额（缓存折算）</div><div class="kpi-val num" style="color:var(--green)">${fmtCny(m.totalCombinedSavingsCny ?? m.estimatedSavingsCny ?? 0)}</div><div class="kpi-sub">路由 ${fmtCny(m.estimatedSavingsCny || 0)} · 首次非缓存 ${fmtCny(m.offloadFreshSavingsCny || 0)} · 后续缓存价 ${fmtCny(m.offloadReplaySavingsCny || 0)}</div></div>
+      <div class="kpi"><div class="kpi-label">综合节省金额（缓存折算）</div><div class="kpi-val num" style="color:var(--green)">${fmtCny(m.totalCombinedSavingsCny ?? m.estimatedSavingsCny ?? 0)}</div><div class="kpi-sub">路由 ${fmtCny(m.estimatedSavingsCny || 0)} · 首次非缓存 ${fmtCny(m.offloadFreshSavingsCny || 0)} · 后续缓存价 ${fmtCny(m.offloadReplaySavingsCny || 0)}</div><div class="kpi-sub" style="font-size:10.5px;color:var(--fg-tertiary);margin-top:2px">口径说明：节省 Tokens 按中英加权字符数估算</div></div>
       <div class="kpi"><div class="kpi-label">缓存保活 / 漂移定位</div><div class="kpi-val num">${m.toolsStabilizedCount || 0} / ${m.anthropicBreakpointsCount || 0} <span style="font-size:14px;color:${(m.cacheDriftCount || 0) > 0 ? 'var(--orange)' : 'var(--fg-tertiary)'}">/ ${m.cacheDriftCount || 0}</span></div><div class="kpi-sub">已检tools ${m.toolsCheckedCount || 0} · 漂移 sys:${m.driftSystemCount || 0} tools:${m.driftToolsCount || 0} hist:${m.driftHistoryCount || 0}</div></div>
-      <div class="kpi"><div class="kpi-label">原件落盘 / 回放 / 回读率</div><div class="kpi-val num">${m.offloadCount || 0} / ${m.offloadReplayedCount || 0} <span style="font-size:14px;color:${rereadColor}">· ${rereadPct}%</span></div><div class="kpi-sub">估算防膨胀 ${fmtNum(m.offloadTokensSaved || 0)} Tokens（首次 ${fmtNum(m.offloadFreshTokensSaved || 0)} + 回放 ${fmtNum(m.offloadReplayTokensSaved || 0)}）· 回读 ${m.offloadReReadCount || 0} 次</div></div>
+      <div class="kpi"><div class="kpi-label">原件落盘 / 回放 / 回读率</div><div class="kpi-val num">${m.offloadCount || 0} / ${m.offloadReplayedCount || 0} <span style="font-size:14px;color:${rereadColor}">· ${rereadPct}%</span></div><div class="kpi-sub">估算防膨胀 ${fmtNum(m.offloadTokensSaved || 0)} Tokens（首次 ${fmtNum(m.offloadFreshTokensSaved || 0)} + 回放 ${fmtNum(m.offloadReplayTokensSaved || 0)}）· 回读 ${m.offloadReReadCount || 0} 次</div><div class="kpi-sub" style="font-size:10.5px;color:var(--fg-tertiary);margin-top:2px">口径说明：回读率排除 ls/glob/rm 与 .summary.txt，仅计真实读取具体 offload-*.txt</div></div>
       <div class="kpi"><div class="kpi-label">辅助意图分流 / 预算降级</div><div class="kpi-val num">${m.auxRoutedCount || 0} / ${m.budgetDowngradedCount || 0}</div><div class="kpi-sub">带工具与技术追问自动锁死旗舰模型</div></div>
     `;
   }
@@ -236,6 +239,15 @@ function renderGatewayStatus(st, hydrateForm = false) {
     setChk('gwAutoStart', c.autoStart);
     setVal('gwHost', c.host || '127.0.0.1');
     setVal('gwPort', c.port || 8641);
+    setChk('gwRequireLocalAuth', c.requireLocalAuth);
+    const tokInput = document.getElementById('gwLocalAuthToken');
+    if (tokInput) tokInput.value = '';
+    const maskHint = document.getElementById('gwLocalAuthMaskHint');
+    if (maskHint) {
+      maskHint.textContent = c.hasLocalAuthToken
+        ? `已配置：${c.localAuthTokenMasked || '••••••••'}（留空保持不变）`
+        : '未设置令牌';
+    }
     const cb = c.circuitBreaker || {};
     setChk('gwCbEnabled', cb.enabled !== false);
     setVal('gwCbSessionCap', cb.maxSessionCostCny ?? 50);
@@ -261,7 +273,12 @@ function renderGatewayStatus(st, hydrateForm = false) {
     setVal('shOffloadMode', ol.mode || 'balanced');
     setVal('shOffloadMinBytes', ol.minBytes ?? 3072);
     setChk('shOffloadSaveFile', ol.saveOriginalFile !== false);
-    setVal('shOffloadTtl', ol.retentionHours ?? 48);
+    const ttlEl = document.getElementById('shOffloadTtl');
+    if (ttlEl) {
+      const ttlVal = String(ol.retentionHours ?? 24);
+      const hasOpt = Array.from(ttlEl.options || []).some(o => o.value === ttlVal);
+      ttlEl.value = hasOpt ? ttlVal : '24';
+    }
     setChk('shOffloadSkipCode', ol.skipSourceCode !== false);
     setVal('shOffloadLargeCodeBytes', ol.largeCodeMinBytes ?? 24576);
     setChk('shOffloadRedactSecrets', ol.redactSecrets !== false);
@@ -424,6 +441,28 @@ export function initGatewayAndPluginsUi() {
         setGwMsg(r?.error || '启动失败', true);
       }
     }
+  });
+
+  document.getElementById('btnGwGenToken')?.addEventListener('click', () => {
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+    const token = `tm_${hex}`;
+    const tokEl = document.getElementById('gwLocalAuthToken');
+    if (tokEl) tokEl.value = token;
+    const chk = document.getElementById('gwRequireLocalAuth');
+    if (chk) chk.checked = true;
+    setGwMsg('已生成随机本地鉴权令牌，请复制保存并点击「保存配置」生效');
+  });
+
+  document.getElementById('btnGwCopyToken')?.addEventListener('click', () => {
+    const tokEl = document.getElementById('gwLocalAuthToken');
+    const val = (tokEl?.value || '').trim();
+    if (!val) {
+      setGwMsg('已保存的令牌已加密落盘不会明文回显，请先输入或点击「生成」新令牌后再复制', true);
+      return;
+    }
+    copyText(val, '本地鉴权令牌');
   });
 
   document.getElementById('btnGwSave')?.addEventListener('click', async () => {

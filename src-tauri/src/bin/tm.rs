@@ -8,7 +8,8 @@ use token_monitor_core::aggregator::aggregate_snapshot;
 use token_monitor_core::balance::{compute_balance_calibrations, load_cached_balances};
 use token_monitor_core::config::{load_monitor_config, write_json_atomic};
 use token_monitor_core::finops_shield::get_offload_stats;
-use token_monitor_core::gateway::GatewayHandle;
+use token_monitor_core::gateway::{load_gateway_config, GatewayHandle};
+use token_monitor_core::platform::unprotect_secret;
 use token_monitor_core::git_roi::compute_git_roi;
 use token_monitor_core::hooks::evaluate_hook;
 use token_monitor_core::ledger::{hash_record, load_first_cost_map, search_blackbox, sync_ledger_incremental};
@@ -24,6 +25,53 @@ use token_monitor_core::wrapped::build_wrapped_report;
 use token_monitor_core::wsl::discover_wsl_sources;
 use token_monitor_core::xray::{analyze_global_xray, analyze_session_xray};
 use token_monitor_core::{format_tokens, resolve_app_root, APP_VERSION};
+
+fn query_gateway_status_cli(root: &PathBuf, gw: &GatewayHandle) -> Value {
+    let cfg = load_gateway_config(root);
+    let connect_host = match cfg.host.trim() {
+        "" | "0.0.0.0" | "::" => "127.0.0.1".to_string(),
+        other => other.to_string(),
+    };
+    let port = cfg.port;
+    let agent = ureq::AgentBuilder::new()
+        .try_proxy_from_env(false)
+        .timeout(std::time::Duration::from_secs(2))
+        .build();
+    let health_url = format!("http://{connect_host}:{port}/_tm/health");
+    let live_healthy = agent
+        .get(&health_url)
+        .call()
+        .ok()
+        .filter(|r| r.status() == 200)
+        .and_then(|r| r.into_json::<Value>().ok())
+        .and_then(|j| j.get("ok").and_then(|x| x.as_bool()))
+        == Some(true);
+    if live_healthy {
+        let status_url = format!("http://{connect_host}:{port}/_tm/status");
+        let mut req = agent.get(&status_url);
+        if cfg.require_local_auth && !cfg.local_auth_token_enc.is_empty() {
+            if let Ok(tok) = unprotect_secret(&cfg.local_auth_token_enc) {
+                let trimmed = tok.trim();
+                if !trimmed.is_empty() {
+                    req = req.set("x-tm-auth", trimmed);
+                }
+            }
+        }
+        if let Ok(resp) = req.call() {
+            if resp.status() == 200 {
+                if let Ok(mut sj) = resp.into_json::<Value>() {
+                    if sj.get("metrics").and_then(|x| x.as_object()).is_some() {
+                        if let Some(obj) = sj.as_object_mut() {
+                            obj.insert("source".into(), json!("live-gateway"));
+                        }
+                        return sj;
+                    }
+                }
+            }
+        }
+    }
+    gw.query_live_or_offline_status()
+}
 
 fn read_snapshot(root: &PathBuf) -> Option<Value> {
     let path = root.join("data").join("snapshot.json");
@@ -459,7 +507,7 @@ fn main() {
                 let results = gw.probe_all_enabled();
                 println!("{}", serde_json::to_string_pretty(&results).unwrap_or_default());
             } else if sub == "shield" {
-                let st = gw.query_live_or_offline_status();
+                let st = query_gateway_status_cli(&root, &gw);
                 let out = json!({
                     "running": st.get("running").cloned().unwrap_or(json!(false)),
                     "address": st.get("address").cloned().unwrap_or(json!("")),
@@ -491,7 +539,7 @@ fn main() {
                 });
                 println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
             } else {
-                println!("{}", serde_json::to_string_pretty(&gw.query_live_or_offline_status()).unwrap_or_default());
+                println!("{}", serde_json::to_string_pretty(&query_gateway_status_cli(&root, &gw)).unwrap_or_default());
             }
         }
         "wrapped" => {

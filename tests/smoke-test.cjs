@@ -108,33 +108,46 @@ test('2. HTML / CSS / DOM ID 完整性与内联脚本语法契约', () => {
 });
 
 test('3. 前端 <-> Rust Tauri IPC 命令注册与参数契约', () => {
-  const mainRs = fs.readFileSync(path.join(root, 'src-tauri', 'src', 'main.rs'), 'utf8');
+  const srcDir = path.join(root, 'src-tauri', 'src');
+  const mainRs = fs.readFileSync(path.join(srcDir, 'main.rs'), 'utf8');
   const handlerMatch = mainRs.match(/tauri::generate_handler!\[([\s\S]*?)\]/);
   assert.ok(handlerMatch, 'generate_handler! not found in main.rs');
   const registered = new Set(
     handlerMatch[1]
       .split(',')
       .map(s => s.trim())
+      .filter(Boolean)
+      .map(s => s.split('::').pop())
       .filter(s => s.startsWith('cmd_'))
   );
 
+  const cmdDir = path.join(srcDir, 'app_commands');
+  const rustSources = [mainRs];
+  if (fs.existsSync(cmdDir)) {
+    for (const f of fs.readdirSync(cmdDir).filter(f => f.endsWith('.rs')).sort()) {
+      rustSources.push(fs.readFileSync(path.join(cmdDir, f), 'utf8'));
+    }
+  }
+
   const snakeToCamel = s => s.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
   const rustCmds = {};
-  const cmdRegex = /#\[tauri::command\]\s*(?:pub\s+)?(?:async\s+)?fn\s+(cmd_[a-zA-Z0-9_]+)\s*\(([\s\S]*?)\)\s*(?:->|\{)/g;
-  for (const m of mainRs.matchAll(cmdRegex)) {
-    const name = m[1];
-    const params = [];
-    for (const line of m[2].split(',')) {
-      const t = line.trim();
-      if (!t) continue;
-      const colonIdx = t.indexOf(':');
-      if (colonIdx === -1) continue;
-      const pName = t.slice(0, colonIdx).trim().replace(/^mut\s+/, '');
-      const pType = t.slice(colonIdx + 1).trim();
-      if (pType.includes('AppHandle') || pType.includes('State<') || pType.includes('Window') || pType.includes('WebviewWindow')) continue;
-      params.push({ rust: pName, js: snakeToCamel(pName), optional: pType.startsWith('Option<') });
+  const cmdRegex = /#\[tauri::command\]\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(cmd_[a-zA-Z0-9_]+)\s*\(([\s\S]*?)\)\s*(?:->|\{)/g;
+  for (const srcTxt of rustSources) {
+    for (const m of srcTxt.matchAll(cmdRegex)) {
+      const name = m[1];
+      const params = [];
+      for (const line of m[2].split(',')) {
+        const t = line.trim();
+        if (!t) continue;
+        const colonIdx = t.indexOf(':');
+        if (colonIdx === -1) continue;
+        const pName = t.slice(0, colonIdx).trim().replace(/^mut\s+/, '');
+        const pType = t.slice(colonIdx + 1).trim();
+        if (pType.includes('AppHandle') || pType.includes('State<') || pType.includes('Window') || pType.includes('WebviewWindow')) continue;
+        params.push({ rust: pName, js: snakeToCamel(pName), optional: pType.startsWith('Option<') });
+      }
+      rustCmds[name] = params;
     }
-    rustCmds[name] = params;
   }
 
   assert.ok(registered.size >= 65, `Expected >= 65 IPC commands, got ${registered.size}`);
