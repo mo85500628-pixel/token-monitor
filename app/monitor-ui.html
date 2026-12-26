@@ -815,7 +815,7 @@
           <div class="card">
             <div style="font-weight:600;margin-bottom:10px">第 2 层 · 胖工具输出原件落盘（Local Offloading）</div>
             <div class="setting-row">
-              <div class="setting-label"><b>压缩档位（仅作用于最新一轮非源码工具输出）</b><span>关闭 / 保真(≥16KB) / 均衡(≥8KB) / 强力(≥3KB)</span></div>
+              <div class="setting-label"><b>压缩档位（新轮次工具输出 + 重复去重）</b><span>关闭 / 保真(≥8KB) / 均衡(≥3KB) / 强力(≥1.5KB)</span></div>
               <select class="setting-select" id="shOffloadMode" style="width:128px">
                 <option value="off">关闭</option>
                 <option value="conservative">保真</option>
@@ -823,9 +823,9 @@
                 <option value="aggressive">强力</option>
               </select>
             </div>
-            <div class="setting-row"><div class="setting-label"><b>触发阈值 (字节) / 原件保留 (小时)</b><span>超长日志与大 JSON 数组自动落盘并保留报错上下文</span></div><div style="display:flex;gap:6px"><input type="number" min="1024" step="1024" class="setting-input" id="shOffloadMinBytes" style="width:88px" value="8192"><input type="number" min="1" max="720" class="setting-input" id="shOffloadTtl" style="width:68px" value="48"></div></div>
-            <div class="setting-row"><div class="setting-label"><b>保留完整原件至本机供 Agent 回查</b><span>模型可随时按摘要路径 Read/Grep 被折叠的细节</span></div><input type="checkbox" id="shOffloadSaveFile" checked></div>
-            <div class="setting-row"><div class="setting-label"><b>跳过源代码文件正文</b><span>防止删行/错位影响改代码质量（强烈建议开启）</span></div><input type="checkbox" id="shOffloadSkipCode" checked></div>
+            <div class="setting-row"><div class="setting-label"><b>触发阈值 (字节) / 原件保留 (小时)</b><span>超长日志与大 JSON 数组自动落盘并保留报错上下文</span></div><div style="display:flex;gap:6px"><input type="number" min="1024" step="512" class="setting-input" id="shOffloadMinBytes" style="width:88px" value="3072"><input type="number" min="1" max="720" class="setting-input" id="shOffloadTtl" style="width:68px" value="48"></div></div>
+            <div class="setting-row"><div class="setting-label"><b>保留完整原件至本机供 Agent 回查</b><span>内容寻址落盘，索引淘汰也可字节级一致恢复</span></div><input type="checkbox" id="shOffloadSaveFile" checked></div>
+            <div class="setting-row"><div class="setting-label"><b>常规源码跳过 / 超大源码骨架阈值 (字节)</b><span>小于阈值原封不动；超大文件保留行号骨架与原件（0=永不压）</span></div><div style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="shOffloadSkipCode" checked><input type="number" min="0" step="4096" class="setting-input" id="shOffloadLargeCodeBytes" style="width:88px" value="24576" title="0 = 永不压缩源码"></div></div>
             <div class="setting-row">
               <div class="setting-label"><b>本地落盘目录占用</b><span id="shOffloadDirHint" class="mono">data/offload</span></div>
               <button class="btn ghost" id="btnClearOffloads" type="button" style="height:28px;font-size:12px">清空暂存原件</button>

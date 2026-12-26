@@ -4680,12 +4680,44 @@ mod tests {
         fs::create_dir_all(tmp.join("data")).unwrap();
 
         // Mock upstream #1: always returns 429 to trigger failover
+        let (done1_tx, done1_rx) = std::sync::mpsc::channel::<()>();
         let l1 = TcpListener::bind("127.0.0.1:0").unwrap();
         let p1 = l1.local_addr().unwrap().port();
-        std::thread::spawn(move || {
+        let srv1 = std::thread::spawn(move || {
+            let mut keep_alive = Vec::new();
             if let Ok((mut s, _)) = l1.accept() {
-                let mut buf = [0u8; 4096];
-                let _ = s.read(&mut buf);
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut raw_buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut expected_total: Option<usize> = None;
+                while let Ok(n) = s.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    raw_buf.extend_from_slice(&chunk[..n]);
+                    if expected_total.is_none() {
+                        if let Some(pos) = raw_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let hdr = String::from_utf8_lossy(&raw_buf[..pos]);
+                            let cl = hdr
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        v.trim().parse::<usize>().ok()
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .unwrap_or(0);
+                            expected_total = Some(pos + 4 + cl);
+                        }
+                    }
+                    if let Some(tot) = expected_total {
+                        if raw_buf.len() >= tot {
+                            break;
+                        }
+                    }
+                }
                 let body = r#"{"error":{"message":"rate limited"}}"#;
                 let resp = format!(
                     "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -4694,15 +4726,17 @@ mod tests {
                 );
                 let _ = s.write_all(resp.as_bytes());
                 let _ = s.flush();
-                let _ = s.set_read_timeout(Some(std::time::Duration::from_millis(80)));
-                let _ = s.read(&mut buf);
+                keep_alive.push(s);
             }
+            let _ = done1_rx.recv_timeout(std::time::Duration::from_secs(5));
         });
 
         // Mock upstream #2: echoes requested model and returns usage JSON
+        let (done2_tx, done2_rx) = std::sync::mpsc::channel::<()>();
         let l2 = TcpListener::bind("127.0.0.1:0").unwrap();
         let p2 = l2.local_addr().unwrap().port();
-        std::thread::spawn(move || {
+        let srv2 = std::thread::spawn(move || {
+            let mut keep_alive = Vec::new();
             if let Ok((mut s, _)) = l2.accept() {
                 let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
                 let mut raw_buf = Vec::new();
@@ -4760,9 +4794,9 @@ mod tests {
                 );
                 let _ = s.write_all(resp.as_bytes());
                 let _ = s.flush();
-                let _ = s.set_read_timeout(Some(std::time::Duration::from_millis(80)));
-                let _ = s.read(&mut chunk);
+                keep_alive.push(s);
             }
+            let _ = done2_rx.recv_timeout(std::time::Duration::from_secs(5));
         });
 
         // Find free port for gateway
@@ -4852,6 +4886,10 @@ mod tests {
         assert_eq!(st.pointer("/metrics/autoRoutedCount").and_then(|x| x.as_u64()), Some(1));
         assert_eq!(st.pointer("/metrics/blockedRequests").and_then(|x| x.as_u64()), Some(1));
         gw.stop();
+        let _ = done1_tx.send(());
+        let _ = done2_tx.send(());
+        let _ = srv1.join();
+        let _ = srv2.join();
 
         // Verify scan_all_sources picks up data/gateway-events.jsonl automatically
         let mut fstate = HashMap::new();
@@ -5579,6 +5617,7 @@ mod tests {
             save_original_file: true,
             retention_hours: 48,
             skip_source_code: true,
+            large_code_min_bytes: 24_576,
         };
 
         // 1. Verbose build log (>10KB) with error line in middle
@@ -5591,8 +5630,9 @@ mod tests {
             }
         }
         let big_log = log_lines.join("\n");
+        let earlier_log = format!("EARLIER_HISTORY_LOG\n{big_log}");
 
-        // 2. Source code block (>8KB) MUST be skipped completely
+        // 2. Source code block (>8KB, <24KB) MUST be skipped completely
         let mut src_lines = Vec::new();
         for i in 0..160 {
             src_lines.push(format!("pub fn helper_func_{i}(x: i32) -> i32 {{ let y = x + {i}; y * 2 }}"));
@@ -5603,9 +5643,9 @@ mod tests {
         let mut body = json!({
             "model": "deepseek-v4.1-flash",
             "messages": [
-                { "role": "tool", "content": big_log.clone() }, // Earlier history turn -> MUST NOT change
+                { "role": "tool", "content": earlier_log.clone() }, // Earlier history turn (unseen) -> MUST NOT change
                 { "role": "assistant", "content": "working on it" },
-                { "role": "tool", "content": big_src.clone() }, // Trailing source code -> MUST NOT change
+                { "role": "tool", "content": big_src.clone() }, // Trailing source code (<24KB) -> MUST NOT change
                 { "role": "tool", "content": big_log.clone() }  // Trailing verbose log -> MUST offload
             ]
         });
@@ -5617,7 +5657,7 @@ mod tests {
         assert_eq!(res.saved_files.len(), 1);
         assert!(std::path::Path::new(&res.saved_files[0]).is_file());
         // Earlier history untouched
-        assert_eq!(body["messages"][0]["content"].as_str().unwrap(), big_log);
+        assert_eq!(body["messages"][0]["content"].as_str().unwrap(), earlier_log);
         // Trailing source code untouched
         assert_eq!(body["messages"][2]["content"].as_str().unwrap(), big_src);
         // Trailing log keeps error line and offload path
@@ -5928,6 +5968,236 @@ mod tests {
         gw.stop();
         let _ = done_tx.send(());
         let _ = srv.join();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_v52_replay_disk_recovery_no_kv_rebound_and_lru() {
+        let tmp = std::env::temp_dir().join(format!("tm-v52-diskrec-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let off_dir = finops_shield::offload_dir(&tmp);
+        let cfg = finops_shield::OffloadConfig::default();
+
+        let big_log = (0..220)
+            .map(|i| if i == 99 { "ERROR[E0001]: boom".to_string() } else { format!("INFO step {i} ok padding_padding_padding") })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        // Turn 1: fresh offload saves content-addressed file & replay-index.json
+        let mut replay = finops_shield::OffloadReplayStore::default();
+        let mut b1 = json!({
+            "model": "deepseek-v4.1-flash",
+            "messages": [
+                { "role": "user", "content": "check log" },
+                { "role": "tool", "content": big_log.clone() }
+            ]
+        });
+        let r1 = finops_shield::apply_local_offload(&mut b1, "openai", &cfg, &off_dir, &mut replay);
+        assert_eq!(r1.offloaded_count, 1);
+        let summary_turn1 = b1["messages"][1]["content"].as_str().unwrap().to_string();
+        assert!(summary_turn1.contains("ERROR[E0001]"));
+
+        // Simulate replay-index.json corruption / deletion / eviction!
+        let _ = fs::remove_file(off_dir.join("replay-index.json"));
+        replay.clear();
+
+        // Turn 2: big_log is now in HISTORY (before assistant). Must recover byte-identically from disk!
+        let mut b2 = json!({
+            "model": "deepseek-v4.1-flash",
+            "messages": [
+                { "role": "user", "content": "check log" },
+                { "role": "tool", "content": big_log.clone() },
+                { "role": "assistant", "content": "found error" },
+                { "role": "user", "content": "fix it" }
+            ]
+        });
+        let r2 = finops_shield::apply_local_offload(&mut b2, "openai", &cfg, &off_dir, &mut replay);
+        assert_eq!(r2.offloaded_count, 0);
+        assert_eq!(r2.replayed_count, 1);
+        assert_eq!(b2["messages"][1]["content"].as_str().unwrap(), summary_turn1);
+
+        // Verify Cache Guard reports ZERO prefix drift across Turn 1 -> Turn 2
+        let mut tracker = HashMap::new();
+        let cg = finops_shield::CacheGuardConfig::default();
+        let c1 = finops_shield::apply_cache_guard(&mut b1, "openai", "sess-rec", &cg, &mut tracker);
+        let c2 = finops_shield::apply_cache_guard(&mut b2, "openai", "sess-rec", &cg, &mut tracker);
+        assert!(!c1.drift_detected);
+        assert!(!c2.drift_detected);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_v52_auto_session_isolation_prevents_false_drift() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let tmp = std::env::temp_dir().join(format!("tm-v52-autosess-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up_port = listener.local_addr().unwrap().port();
+        let srv = std::thread::spawn(move || {
+            let mut keep_alive = Vec::new();
+            for conn in listener.incoming().take(5) {
+                let Ok(mut s) = conn else { break };
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut expected_total: Option<usize> = None;
+                while let Ok(n) = s.read(&mut chunk) {
+                    if n == 0 { break; }
+                    raw.extend_from_slice(&chunk[..n]);
+                    if expected_total.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let hdr = String::from_utf8_lossy(&raw[..pos]);
+                            let cl = hdr.lines().find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                if k.trim().eq_ignore_ascii_case("content-length") { v.trim().parse::<usize>().ok() } else { None }
+                            }).unwrap_or(0);
+                            expected_total = Some(pos + 4 + cl);
+                        }
+                    }
+                    if let Some(tot) = expected_total { if raw.len() >= tot { break; } }
+                }
+                let body = json!({
+                    "model": "deepseek-v4.1-flash",
+                    "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                    "usage": {"prompt_tokens": 50, "completion_tokens": 10}
+                }).to_string();
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = s.write_all(resp.as_bytes());
+                let _ = s.flush();
+                keep_alive.push(s);
+            }
+            let _ = done_rx.recv_timeout(std::time::Duration::from_secs(3));
+        });
+
+        let gw_port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let gw = gateway::GatewayHandle::new(tmp.clone(), None);
+        gw.save_config(gateway::GatewayConfig {
+            auto_start: false,
+            host: "127.0.0.1".into(),
+            port: gw_port,
+            upstreams: vec![gateway::GatewayUpstream {
+                id: "up-as".into(),
+                name: "Mock-AS".into(),
+                protocol: "openai".into(),
+                base_url: format!("http://127.0.0.1:{up_port}/v1"),
+                api_key: String::new(),
+                api_key_enc: String::new(),
+                model_match: String::new(),
+                priority: 1,
+                enabled: true,
+            }],
+            circuit_breaker: gateway::CircuitBreakerConfig { enabled: false, ..Default::default() },
+            auto_routing: gateway::AutoRoutingConfig::default(),
+            shield: finops_shield::FinOpsShieldConfig::default(),
+        }).unwrap();
+
+        let addr = gw.start().unwrap();
+        let agent = ureq::AgentBuilder::new().try_proxy_from_env(false).build();
+        let url = format!("http://{addr}/v1/chat/completions");
+
+        // Interleaved calls with NO x-tm-session header
+        let _ = agent.post(&url).send_json(&json!({"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"Task A: build parser"}]})).unwrap();
+        let _ = agent.post(&url).send_json(&json!({"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"Task B: write docs"}]})).unwrap();
+        let _ = agent.post(&url).send_json(&json!({"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"Reply with OK"}]})).unwrap();
+        // Follow-up to Task A (clean append) -> still zero drift
+        let _ = agent.post(&url).send_json(&json!({"model":"deepseek-v4.1-flash","messages":[
+            {"role":"user","content":"Task A: build parser"},
+            {"role":"assistant","content":"done"},
+            {"role":"user","content":"add tests"}
+        ]})).unwrap();
+
+        let st1 = gw.status_json();
+        assert_eq!(st1.pointer("/metrics/cacheDriftCount").and_then(|x| x.as_u64()), Some(0));
+        assert!(st1["recentEvents"][0]["session"].as_str().unwrap_or("").starts_with("auto-"));
+
+        // Now mutate Task A's history message -> MUST detect history_mutated!
+        let _ = agent.post(&url).send_json(&json!({"model":"deepseek-v4.1-flash","messages":[
+            {"role":"user","content":"Task A: build parser"},
+            {"role":"assistant","content":"MUTATED REPLY"},
+            {"role":"user","content":"add tests"},
+            {"role":"assistant","content":"ok"},
+            {"role":"user","content":"more"}
+        ]})).unwrap();
+
+        let st2 = gw.status_json();
+        assert_eq!(st2.pointer("/metrics/cacheDriftCount").and_then(|x| x.as_u64()), Some(1));
+        assert!(st2["recentEvents"][0]["cacheDriftReason"].as_str().unwrap_or("").contains("history_mutated"));
+
+        gw.stop();
+        let _ = done_tx.send(());
+        let _ = srv.join();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_v52_expanded_coverage_tool_before_user_3kb_dup_code_and_large_skeleton() {
+        let tmp = std::env::temp_dir().join(format!("tm-v52-cov-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let off_dir = finops_shield::offload_dir(&tmp);
+        let cfg = finops_shield::OffloadConfig::default();
+        let mut replay = finops_shield::OffloadReplayStore::default();
+
+        // 1. 4KB log followed by a user message (after last assistant) MUST still offload
+        let mid_log = (0..130)
+            .map(|i| if i == 60 { "WARN: slow query detected".to_string() } else { format!("INFO query {i:03} ok padding_padding") })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(mid_log.len() >= 3072 && mid_log.len() < 8192);
+
+        // 2. Duplicate 8KB source code read: first copy stays 100% verbatim, second dedups!
+        let dup_src = (0..120)
+            .map(|i| format!("pub fn util_fn_{i}(x: i32) -> i32 {{ let a = x + {i}; a * 2 }}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        // 3. Huge 30KB source file -> skeleton with line numbers + saved original!
+        let huge_src = (0..450)
+            .map(|i| {
+                if i % 30 == 0 {
+                    format!("pub fn major_api_{i}(input: &str) -> usize {{ input.len() + {i} }}")
+                } else {
+                    format!("    let step_{i} = format!(\"value={{}}\", {i}); // verbose implementation detail padding")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(huge_src.len() >= 24_576);
+
+        let mut body = json!({
+            "model": "deepseek-v4.1-flash",
+            "messages": [
+                { "role": "user", "content": "start" },
+                { "role": "tool", "content": dup_src.clone() },
+                { "role": "assistant", "content": "ok reading more" },
+                { "role": "tool", "content": mid_log.clone() },
+                { "role": "tool", "content": dup_src.clone() },
+                { "role": "tool", "content": huge_src.clone() },
+                { "role": "user", "content": "please continue" }
+            ]
+        });
+
+        let res = finops_shield::apply_local_offload(&mut body, "openai", &cfg, &off_dir, &mut replay);
+        assert_eq!(res.offloaded_count, 2, "Expected mid_log + huge_src offloaded");
+        assert_eq!(res.replayed_count, 1, "Expected duplicate dup_src deduped");
+        // First source copy untouched
+        assert_eq!(body["messages"][1]["content"].as_str().unwrap(), dup_src);
+        // 4KB log compressed & keeps WARN
+        assert!(body["messages"][3]["content"].as_str().unwrap().contains("WARN: slow query detected"));
+        assert!(body["messages"][3]["content"].as_str().unwrap().contains("[Token Monitor Offload:"));
+        // Duplicate source points to message #1
+        assert!(body["messages"][4]["content"].as_str().unwrap().contains("identical duplicate of earlier tool output at message #1"));
+        // Huge source skeleton preserves declarations with exact line numbers & offload path
+        let skel = body["messages"][5]["content"].as_str().unwrap();
+        assert!(skel.contains("[Source Skeleton:"));
+        assert!(skel.contains("L181: pub fn major_api_180"));
+        assert!(skel.contains("[Token Monitor Offload:"));
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -1,8 +1,8 @@
 use crate::alerts::AlertDispatcher;
 use crate::config::{write_json_atomic, MonitorConfig};
 use crate::finops_shield::{
-    apply_cache_guard, apply_local_offload, matches_aux_intent, offload_dir, FinOpsShieldConfig,
-    OffloadReplayStore, SessionPrefixState,
+    apply_cache_guard, apply_local_offload, derive_session_id, matches_aux_intent, offload_dir,
+    FinOpsShieldConfig, OffloadReplayStore, SessionPrefixState,
 };
 use crate::platform::{protect_secret, unprotect_secret};
 use crate::pricing::{calculate_pricing, get_record_group, round2};
@@ -397,6 +397,7 @@ impl GatewayHandle {
                 match listener.accept() {
                     Ok((stream, _peer)) => {
                         let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_nodelay(true);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
                         let _ = stream.set_write_timeout(Some(Duration::from_secs(120)));
                         let cfg_arc = config.clone();
@@ -885,9 +886,19 @@ fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, String> {
 
 fn graceful_finish(stream: &mut TcpStream) {
     let _ = stream.flush();
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(80)));
+    let deadline = Instant::now() + Duration::from_millis(300);
     let mut drain = [0u8; 64];
-    let _ = stream.read(&mut drain);
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let _ = stream.set_read_timeout(Some(deadline.saturating_duration_since(now)));
+        match stream.read(&mut drain) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => continue,
+        }
+    }
 }
 
 fn write_json_response(stream: &mut TcpStream, status: u16, reason: &str, body: &Value) {
@@ -896,8 +907,11 @@ fn write_json_response(stream: &mut TcpStream, status: u16, reason: &str, body: 
         "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
         payload.len()
     );
-    let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(&payload);
+    let mut out = Vec::with_capacity(head.len() + payload.len());
+    out.extend_from_slice(head.as_bytes());
+    out.extend_from_slice(&payload);
+    let _ = stream.write_all(&out);
+    let _ = stream.flush();
     graceful_finish(stream);
 }
 
@@ -1232,12 +1246,17 @@ fn handle_connection(
 
     let gw_cfg = cfg_arc.lock().map(|g| g.clone()).unwrap_or_default();
     let protocol = detect_protocol(&req.path).to_string();
-    let session = req
+    let mut body_json: Option<Value> = if !req.body.is_empty() {
+        serde_json::from_slice::<Value>(&req.body).ok()
+    } else {
+        None
+    };
+    let explicit_sess = req
         .headers
         .get("x-tm-session")
         .or_else(|| req.headers.get("x-session-id"))
-        .cloned()
-        .unwrap_or_else(|| "gateway-default".into());
+        .map(|s| s.as_str());
+    let session = derive_session_id(explicit_sess, body_json.as_ref(), &protocol);
     let project = req
         .headers
         .get("x-tm-project")
@@ -1248,12 +1267,6 @@ fn handle_connection(
         .get("x-tm-tool")
         .cloned()
         .unwrap_or_else(|| "FinOps Gateway".into());
-
-    let mut body_json: Option<Value> = if !req.body.is_empty() {
-        serde_json::from_slice::<Value>(&req.body).ok()
-    } else {
-        None
-    };
 
     let mut model = body_json
         .as_ref()
@@ -1810,8 +1823,10 @@ fn handle_connection(
             "HTTP/1.1 {status} OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
             resp_bytes.len()
         );
-        let _ = stream.write_all(head.as_bytes());
-        let _ = stream.write_all(&resp_bytes);
+        let mut out = Vec::with_capacity(head.len() + resp_bytes.len());
+        out.extend_from_slice(head.as_bytes());
+        out.extend_from_slice(&resp_bytes);
+        let _ = stream.write_all(&out);
         let _ = stream.flush();
     }
 

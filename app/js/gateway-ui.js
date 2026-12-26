@@ -130,10 +130,11 @@ function collectGatewayConfigFromDom() {
       },
       offload: {
         mode: document.getElementById('shOffloadMode')?.value || 'balanced',
-        minBytes: Number(document.getElementById('shOffloadMinBytes')?.value || 8192),
+        minBytes: Number(document.getElementById('shOffloadMinBytes')?.value || 3072),
         saveOriginalFile: Boolean(document.getElementById('shOffloadSaveFile')?.checked ?? true),
         retentionHours: Number(document.getElementById('shOffloadTtl')?.value || 48),
         skipSourceCode: Boolean(document.getElementById('shOffloadSkipCode')?.checked ?? true),
+        largeCodeMinBytes: Math.max(0, Number(document.getElementById('shOffloadLargeCodeBytes')?.value ?? 24576)),
       },
       auxRouting: {
         enabled: Boolean(document.getElementById('shAuxEnabled')?.checked),
@@ -237,10 +238,11 @@ function renderGatewayStatus(st, hydrateForm = false) {
     setChk('shCacheDrift', cg.detectPrefixDrift !== false);
     const ol = sh.offload || {};
     setVal('shOffloadMode', ol.mode || 'balanced');
-    setVal('shOffloadMinBytes', ol.minBytes ?? 8192);
+    setVal('shOffloadMinBytes', ol.minBytes ?? 3072);
     setChk('shOffloadSaveFile', ol.saveOriginalFile !== false);
     setVal('shOffloadTtl', ol.retentionHours ?? 48);
     setChk('shOffloadSkipCode', ol.skipSourceCode !== false);
+    setVal('shOffloadLargeCodeBytes', ol.largeCodeMinBytes ?? 24576);
     const ax = sh.auxRouting || {};
     setChk('shAuxEnabled', ax.enabled);
     setChk('shAuxLockTools', ax.lockFlagshipWhenToolsPresent !== false);

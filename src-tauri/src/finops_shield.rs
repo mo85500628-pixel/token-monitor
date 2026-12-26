@@ -18,7 +18,11 @@ fn default_offload_mode() -> String {
 }
 
 fn default_min_bytes() -> usize {
-    8192
+    3072
+}
+
+fn default_large_code_bytes() -> usize {
+    24_576
 }
 
 fn default_retention_hours() -> u64 {
@@ -75,6 +79,10 @@ pub struct OffloadConfig {
     pub retention_hours: u64,
     #[serde(default = "default_true")]
     pub skip_source_code: bool,
+    /// When >= this size (bytes), summarize huge source files into line-numbered skeletons + saved original.
+    /// Set 0 to never offload source code when `skip_source_code` is true.
+    #[serde(default = "default_large_code_bytes")]
+    pub large_code_min_bytes: usize,
 }
 
 impl Default for OffloadConfig {
@@ -85,6 +93,7 @@ impl Default for OffloadConfig {
             save_original_file: true,
             retention_hours: default_retention_hours(),
             skip_source_code: true,
+            large_code_min_bytes: default_large_code_bytes(),
         }
     }
 }
@@ -157,6 +166,7 @@ pub struct SessionPrefixState {
     pub full_messages_hash: String,
     pub messages_len: usize,
     pub prefix_hashes: Vec<String>,
+    pub last_seen_ms: i64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -179,7 +189,8 @@ pub struct OffloadResult {
 }
 
 const REPLAY_INDEX_FILE: &str = "replay-index.json";
-const REPLAY_MAX_ENTRIES: usize = 512;
+const REPLAY_MAX_ENTRIES: usize = 4096;
+const DUP_DEDUP_MIN_BYTES: usize = 2048;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OffloadReplayStore {
@@ -210,10 +221,23 @@ impl OffloadReplayStore {
         self.entries.get(raw_hash).map(|s| s.as_str())
     }
 
-    pub fn insert(&mut self, raw_hash: String, compacted: String) {
-        if !self.entries.contains_key(&raw_hash) {
-            self.order.push_back(raw_hash.clone());
+    /// True LRU lookup: promotes hit entry to the back of `order`.
+    pub fn get_touch(&mut self, raw_hash: &str) -> Option<String> {
+        let val = self.entries.get(raw_hash)?.clone();
+        if let Some(pos) = self.order.iter().position(|k| k == raw_hash) {
+            self.order.remove(pos);
         }
+        self.order.push_back(raw_hash.to_string());
+        Some(val)
+    }
+
+    pub fn insert(&mut self, raw_hash: String, compacted: String) {
+        if self.entries.contains_key(&raw_hash) {
+            if let Some(pos) = self.order.iter().position(|k| k == &raw_hash) {
+                self.order.remove(pos);
+            }
+        }
+        self.order.push_back(raw_hash.clone());
         self.entries.insert(raw_hash, compacted);
         while self.order.len() > REPLAY_MAX_ENTRIES {
             if let Some(old) = self.order.pop_front() {
@@ -226,6 +250,70 @@ impl OffloadReplayStore {
         self.entries.clear();
         self.order.clear();
     }
+}
+
+/// Derives a stable per-conversation session ID when clients omit `x-tm-session` / `x-session-id`.
+pub fn derive_session_id(
+    explicit_header: Option<&str>,
+    body: Option<&Value>,
+    protocol: &str,
+) -> String {
+    if let Some(h) = explicit_header.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        return h.to_string();
+    }
+    let Some(bj) = body else {
+        return "gateway-default".into();
+    };
+    let mut seed = String::new();
+    if let Some(msgs) = bj.get("messages").and_then(|x| x.as_array()) {
+        for m in msgs {
+            if m.get("role").and_then(|x| x.as_str()) == Some("user") {
+                if let Some(s) = m.get("content").and_then(|x| x.as_str()) {
+                    seed = s.chars().take(512).collect();
+                    break;
+                } else if let Some(arr) = m.get("content").and_then(|x| x.as_array()) {
+                    let text: String = arr
+                        .iter()
+                        .filter_map(|i| i.get("text").and_then(|x| x.as_str()))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if !text.is_empty() {
+                        seed = text.chars().take(512).collect();
+                        break;
+                    }
+                }
+            }
+        }
+    } else if let Some(contents) = bj.get("contents").and_then(|x| x.as_array()) {
+        for c in contents {
+            if c.get("role").and_then(|x| x.as_str()).unwrap_or("user") == "user" {
+                if let Some(parts) = c.get("parts").and_then(|x| x.as_array()) {
+                    let text: String = parts
+                        .iter()
+                        .filter_map(|p| p.get("text").and_then(|x| x.as_str()))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if !text.is_empty() {
+                        seed = text.chars().take(512).collect();
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if seed.is_empty() {
+        if let Some(sys) = bj.get("system") {
+            let sys_bytes = serde_json::to_vec(sys).unwrap_or_default();
+            if !sys_bytes.is_empty() {
+                let h = sha256_full(&sys_bytes);
+                return format!("auto-sys-{}", &h[..12]);
+            }
+        }
+        return "gateway-default".into();
+    }
+    let material = format!("{protocol}|{seed}");
+    let h = sha256_full(material.as_bytes());
+    format!("auto-{}", &h[..12])
 }
 
 fn sha256_full(bytes: &[u8]) -> String {
@@ -380,7 +468,7 @@ pub fn apply_cache_guard(
             if !prev.tools_hash.is_empty() && !tools_h.is_empty() && prev.tools_hash != tools_h {
                 reasons.push("tools_schema_changed");
             }
-            if prev.messages_len > 0 && msg_len >= prev.messages_len {
+            if prev.messages_len >= 2 && msg_len >= prev.messages_len {
                 let prefix_ok = prev
                     .prefix_hashes
                     .iter()
@@ -397,10 +485,14 @@ pub fn apply_cache_guard(
             res.drift_reason = reasons.join(",");
         }
 
-        // Bound tracker size to avoid unbounded memory growth
-        if tracker.len() > 256 && !tracker.contains_key(session) {
-            if let Some(k) = tracker.keys().next().cloned() {
-                tracker.remove(&k);
+        // True LRU bound by oldest `last_seen_ms` to prevent unbounded growth
+        if tracker.len() >= 256 && !tracker.contains_key(session) {
+            if let Some(oldest_key) = tracker
+                .iter()
+                .min_by_key(|(_, st)| st.last_seen_ms)
+                .map(|(k, _)| k.clone())
+            {
+                tracker.remove(&oldest_key);
             }
         }
         tracker.insert(
@@ -411,6 +503,7 @@ pub fn apply_cache_guard(
                 full_messages_hash: full_msg_h,
                 messages_len: msg_len,
                 prefix_hashes: msg_hashes,
+                last_seen_ms: Local::now().timestamp_millis(),
             },
         );
     }
@@ -640,23 +733,101 @@ fn prune_expired_offloads(dir: &Path, retention_hours: u64) {
     }
 }
 
+fn content_addressed_offload_path(dir: &Path, raw_hash: &str) -> PathBuf {
+    dir.join(format!("offload-{}.txt", &raw_hash[..16.min(raw_hash.len())]))
+}
+
 fn save_offload_original(dir: &Path, content: &str, retention_hours: u64) -> Option<PathBuf> {
     fs::create_dir_all(dir).ok()?;
-    prune_expired_offloads(dir, retention_hours);
-    let ts = Local::now().timestamp_millis();
-    let h8 = &sha256_short(content.as_bytes())[..8];
-    let path = dir.join(format!("offload-{ts}-{h8}.txt"));
-    fs::write(&path, content.as_bytes()).ok()?;
+    let raw_hash = sha256_full(content.as_bytes());
+    let path = content_addressed_offload_path(dir, &raw_hash);
+    if !path.is_file() {
+        prune_expired_offloads(dir, retention_hours);
+        fs::write(&path, content.as_bytes()).ok()?;
+    }
     Some(path)
 }
 
 fn offload_threshold(cfg: &OffloadConfig) -> usize {
     let min_b = cfg.min_bytes;
     match cfg.mode.trim().to_ascii_lowercase().as_str() {
-        "conservative" => min_b.max(16_384),
-        "aggressive" => min_b.max(3_072),
-        _ => min_b.max(4_096),
+        "conservative" => min_b.max(8_192),
+        "aggressive" => min_b.max(1_536),
+        _ => min_b.max(2_048),
     }
+}
+
+fn is_code_declaration_line(line: &str) -> bool {
+    let l = line.trim_start();
+    l.starts_with("fn ")
+        || l.starts_with("pub fn ")
+        || l.starts_with("pub async fn ")
+        || l.starts_with("async fn ")
+        || l.starts_with("impl ")
+        || l.starts_with("struct ")
+        || l.starts_with("pub struct ")
+        || l.starts_with("enum ")
+        || l.starts_with("pub enum ")
+        || l.starts_with("trait ")
+        || l.starts_with("pub trait ")
+        || l.starts_with("mod ")
+        || l.starts_with("pub mod ")
+        || l.starts_with("function ")
+        || l.starts_with("export ")
+        || l.starts_with("class ")
+        || l.starts_with("def ")
+        || l.starts_with("async def ")
+        || l.starts_with("interface ")
+        || l.starts_with("type ")
+        || l.starts_with("pub type ")
+}
+
+fn summarize_source_code_skeleton(clean_text: &str, mode: &str) -> String {
+    let lines: Vec<&str> = clean_text.lines().collect();
+    let (head_n, tail_n) = match mode {
+        "conservative" => (50, 30),
+        "aggressive" => (20, 12),
+        _ => (35, 20),
+    };
+    if lines.len() <= head_n + tail_n {
+        return clean_text.to_string();
+    }
+    let mut out = Vec::new();
+    for (idx, line) in lines.iter().take(head_n).enumerate() {
+        out.push(format!("L{}: {line}", idx + 1));
+    }
+    let mid_end = lines.len().saturating_sub(tail_n);
+    let mut omitted = 0usize;
+    let mut kept_decls = 0usize;
+    for (idx, line) in lines.iter().enumerate().take(mid_end).skip(head_n) {
+        if is_code_declaration_line(line) {
+            if omitted > 0 {
+                out.push(format!("... [{omitted} lines omitted] ..."));
+                omitted = 0;
+            }
+            kept_decls += 1;
+            let trimmed: String = if line.chars().count() > 220 {
+                format!("{}…", line.chars().take(220).collect::<String>())
+            } else {
+                (*line).to_string()
+            };
+            out.push(format!("L{}: {trimmed}", idx + 1));
+        } else {
+            omitted += 1;
+        }
+    }
+    if omitted > 0 {
+        out.push(format!("... [{omitted} lines omitted] ..."));
+    }
+    for (idx, line) in lines.iter().enumerate().skip(mid_end) {
+        out.push(format!("L{}: {line}", idx + 1));
+    }
+    format!(
+        "[Source Skeleton: {} total lines, {} declarations indexed]\n{}",
+        lines.len(),
+        kept_decls,
+        out.join("\n")
+    )
 }
 
 fn try_offload_text(
@@ -668,11 +839,14 @@ fn try_offload_text(
     if raw.len() < threshold || raw.contains("[Token Monitor Offload:") {
         return None;
     }
-    if cfg.skip_source_code && looks_like_source_code(raw) {
+    let is_code = looks_like_source_code(raw);
+    if is_code && cfg.skip_source_code && (cfg.large_code_min_bytes == 0 || raw.len() < cfg.large_code_min_bytes) {
         return None;
     }
     let clean = strip_ansi(raw);
-    let compacted = if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(clean.trim()) {
+    let compacted = if is_code {
+        summarize_source_code_skeleton(&clean, &cfg.mode)
+    } else if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(clean.trim()) {
         summarize_json_array(&arr, &cfg.mode).unwrap_or_else(|| summarize_verbose_text(&clean, &cfg.mode))
     } else if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(clean.trim()) {
         // Compact largest nested array if present
@@ -727,10 +901,12 @@ fn try_offload_text(
 
 fn process_tool_string(
     s: &mut String,
-    is_trailing: bool,
+    msg_idx: usize,
+    is_new_turn: bool,
     cfg: &OffloadConfig,
     dir: &Path,
     replay: &mut OffloadReplayStore,
+    seen_tool_hashes: &mut HashMap<String, usize>,
     res: &mut OffloadResult,
     dirty_replay: &mut bool,
 ) {
@@ -738,7 +914,31 @@ fn process_tool_string(
         return;
     }
     let raw_hash = sha256_full(s.as_bytes());
-    if let Some(cached) = replay.get(&raw_hash) {
+
+    // 1. Zero-loss deterministic dedup for duplicate tool/code outputs (>= 2KB) within same request.
+    // The FIRST occurrence stays untouched (or uses normal offload); subsequent identical copies point back to it.
+    if s.len() >= DUP_DEDUP_MIN_BYTES {
+        if let Some(&first_idx) = seen_tool_hashes.get(&raw_hash) {
+            let before = s.len();
+            let marker = format!(
+                "[Token Monitor Offload: identical duplicate of earlier tool output at message #{first_idx} ({before} bytes, 100% unchanged). Refer to message #{first_idx} above.]"
+            );
+            let after = marker.len();
+            if after < before {
+                res.replayed_count += 1;
+                res.bytes_before += before;
+                res.bytes_after += after;
+                res.est_tokens_saved += ((before.saturating_sub(after)) as f64 / 3.5).round() as i64;
+                *s = marker;
+                return;
+            }
+        } else {
+            seen_tool_hashes.insert(raw_hash.clone(), msg_idx);
+        }
+    }
+
+    // 2. True LRU replay hit -> exact byte-for-byte identical summary
+    if let Some(cached) = replay.get_touch(&raw_hash) {
         let before = s.len();
         let after = cached.len();
         if after < before {
@@ -746,14 +946,30 @@ fn process_tool_string(
             res.bytes_before += before;
             res.bytes_after += after;
             res.est_tokens_saved += ((before.saturating_sub(after)) as f64 / 3.5).round() as i64;
-            *s = cached.to_string();
+            *s = cached;
         }
         return;
     }
-    if !is_trailing {
-        // Never compress an earlier history message that was not already offloaded in an earlier turn.
+
+    // 3. Zero-rebound deterministic disk recovery if replay-index.json was evicted/cleared/corrupted
+    if !is_new_turn {
+        let ca_path = content_addressed_offload_path(dir, &raw_hash);
+        if ca_path.is_file() {
+            if let Some((new_s, before, _after, _path_opt)) = try_offload_text(s, cfg, dir) {
+                let after = new_s.len();
+                res.replayed_count += 1;
+                res.bytes_before += before;
+                res.bytes_after += after;
+                res.est_tokens_saved += ((before.saturating_sub(after)) as f64 / 3.5).round() as i64;
+                replay.insert(raw_hash, new_s.clone());
+                *dirty_replay = true;
+                *s = new_s;
+            }
+        }
         return;
     }
+
+    // 4. Fresh new-turn tool output offload
     if let Some((new_s, before, _after, path_opt)) = try_offload_text(s, cfg, dir) {
         let after = new_s.len();
         res.offloaded_count += 1;
@@ -769,10 +985,11 @@ fn process_tool_string(
     }
 }
 
-/// Layer 2: Deterministic multi-turn Local Offloading.
-/// - Earlier history messages: ONLY replaced if their exact raw SHA-256 hits `replay` (byte-stable KV cache!).
-/// - Trailing latest tool outputs: reuses `replay` on hit, otherwise compresses non-code verbose logs/JSON
-///   and stores the exact summary into `replay` + raw original on disk for agent Read/Grep.
+/// Layer 2: Hardened deterministic multi-turn Local Offloading.
+/// - New-turn boundary: ALL tool outputs AFTER the last `assistant` message (catches `[assistant, tool, user]`).
+/// - Duplicate tool/code outputs (>=2KB): deterministically deduplicated against the first copy.
+/// - Replay cache: 4096-entry true LRU + content-addressed `offload-{hash16}.txt` deterministic disk recovery
+///   so evicted/corrupt replay indexes NEVER rebound raw history or invalidate KV Cache.
 pub fn apply_local_offload(
     body: &mut Value,
     protocol: &str,
@@ -792,26 +1009,31 @@ pub fn apply_local_offload(
     }
 
     let mut dirty_replay = false;
-    let total = msgs.len();
+    let mut seen_tool_hashes: HashMap<String, usize> = HashMap::new();
+    let new_turn_start = msgs
+        .iter()
+        .rposition(|m| m.get("role").and_then(|x| x.as_str()) == Some("assistant"))
+        .map(|idx| idx + 1)
+        .unwrap_or(0);
 
     if protocol.eq_ignore_ascii_case("anthropic") {
         for (idx, msg) in msgs.iter_mut().enumerate() {
             if msg.get("role").and_then(|x| x.as_str()) != Some("user") {
                 continue;
             }
-            let is_trailing = idx + 1 == total;
+            let is_new_turn = idx >= new_turn_start;
             if let Some(Value::Array(blocks)) = msg.get_mut("content") {
                 for b in blocks.iter_mut() {
                     if b.get("type").and_then(|x| x.as_str()) != Some("tool_result") {
                         continue;
                     }
                     if let Some(Value::String(s)) = b.get_mut("content") {
-                        process_tool_string(s, is_trailing, cfg, dir, replay, &mut res, &mut dirty_replay);
+                        process_tool_string(s, idx, is_new_turn, cfg, dir, replay, &mut seen_tool_hashes, &mut res, &mut dirty_replay);
                     } else if let Some(Value::Array(inner)) = b.get_mut("content") {
                         for sub in inner.iter_mut() {
                             if sub.get("type").and_then(|x| x.as_str()) == Some("text") {
                                 if let Some(Value::String(s)) = sub.get_mut("text") {
-                                    process_tool_string(s, is_trailing, cfg, dir, replay, &mut res, &mut dirty_replay);
+                                    process_tool_string(s, idx, is_new_turn, cfg, dir, replay, &mut seen_tool_hashes, &mut res, &mut dirty_replay);
                                 }
                             }
                         }
@@ -820,24 +1042,14 @@ pub fn apply_local_offload(
             }
         }
     } else {
-        // Compute start index of contiguous trailing tool/function messages
-        let mut trailing_start = total;
-        for msg in msgs.iter().rev() {
-            let role = msg.get("role").and_then(|x| x.as_str()).unwrap_or("");
-            if role == "tool" || role == "function" {
-                trailing_start -= 1;
-            } else {
-                break;
-            }
-        }
         for (idx, msg) in msgs.iter_mut().enumerate() {
             let role = msg.get("role").and_then(|x| x.as_str()).unwrap_or("");
             if role != "tool" && role != "function" {
                 continue;
             }
-            let is_trailing = idx >= trailing_start;
+            let is_new_turn = idx >= new_turn_start;
             if let Some(Value::String(s)) = msg.get_mut("content") {
-                process_tool_string(s, is_trailing, cfg, dir, replay, &mut res, &mut dirty_replay);
+                process_tool_string(s, idx, is_new_turn, cfg, dir, replay, &mut seen_tool_hashes, &mut res, &mut dirty_replay);
             }
         }
     }
