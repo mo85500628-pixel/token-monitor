@@ -1,6 +1,19 @@
-# Token Monitor v5.1（纯 Rust 原生桌面 + FinOps 网关 + 外部告警 + X-Ray + AI Wrapped）
+# Token Monitor v5.2（纯 Rust 原生桌面 + 三层零降质省钱网关 + 外部告警 + X-Ray + AI Wrapped）
 
-基于 **Tauri v2 + 纯 Rust 共享内核（双二进制 `TokenMonitor.exe` + `tm.exe`）+ SQLite WAL / FTS5 + Windows DPAPI + AES-256-GCM E2EE** 构建的零依赖 AI 编程全链路监控、主动控费网关、黑匣子归因、Git 真实 ROI、插件自动识别与多机同步套件。
+基于 **Tauri v2 + 纯 Rust 共享内核（双二进制 `TokenMonitor.exe` + `tm.exe`）+ SQLite WAL / FTS5 + Windows DPAPI + AES-256-GCM E2EE** 构建的零依赖 AI 编程全链路监控、主动控费网关、三层零降质省钱引擎、黑匣子归因、Git 真实 ROI、插件自动识别与多机同步套件。
+
+---
+
+## v5.2 新增能力
+
+- **三层零降质 FinOps 省钱引擎（`finops_shield.rs` + 本地网关 → 三层省钱引擎）**：
+  - **第 1 层 · 缓存保活（Cache Guard，0% 降质）**：`tools` 定义确定性排序、Anthropic 协议自动补 `cache_control: {"type":"ephemeral"}` 断点、按会话对比 `system` / `tools` / `messages` SHA-256 哈希实时检测前缀漂移。
+  - **第 2 层 · 胖工具输出原件落盘 + 安全摘要（Local Offloading）**：仅针对最新一轮、超长、非源码的 `tool` / `tool_result` 输出生效（绝不动源代码、用户输入与历史轮次），自动剥离 ANSI 控制符、保留首尾与报错上下文或大 JSON 异常项，并将原文保存至 `data/offload/` 供 Agent 随时 Read/Grep；支持「关闭 / 保真 / 均衡 / 强力」四档与一键清理。
+  - **第 3 层 · 辅助意图分流（Aux Intent Routing）**：带 `tools` 的主编程轮次锁死旗舰模型绝不降级；无工具调用且命中总结/翻译/润色/commit message 等意图的短请求自动分流至预设的 `-free` / `flash` 模型。
+  - **可选 Headroom Proxy 桥接**：支持探测本地 `http://127.0.0.1:8787/stats`，开启后默认 `fail_open: true`（Headroom 未启动或故障时自动无缝直连上游）。
+- **侧边栏 7 项精简导航合并（零功能删减）**：
+  - 原 12 项侧边栏整合为 3 组 7 项，合并页内采用分段式子 Tab 切换：`概览`、`趋势与分布`、`本地网关`（网关与遥测 / 三层省钱引擎 / MCP · Hooks 联动）、`会话与 X-Ray`、`省钱与 ROI`、`战报与导出`、`偏好设置`。
+- **CLI 扩展**：新增 `.\tm.exe gateway shield` 查看三层省钱引擎配置、落盘占用与综合省额统计；版本号统一升级至 `5.2.0`。
 
 ---
 
@@ -50,6 +63,7 @@
 .\tm.exe quota --json
 .\tm.exe gateway status
 .\tm.exe gateway probe
+.\tm.exe gateway shield
 .\tm.exe plugins --presets --json
 .\tm.exe wrapped --period month --redact
 .\tm.exe xray --json

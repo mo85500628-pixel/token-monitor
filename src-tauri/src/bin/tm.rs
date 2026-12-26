@@ -7,6 +7,7 @@ use std::time::Instant;
 use token_monitor_core::aggregator::aggregate_snapshot;
 use token_monitor_core::balance::{compute_balance_calibrations, load_cached_balances};
 use token_monitor_core::config::{load_monitor_config, write_json_atomic};
+use token_monitor_core::finops_shield::get_offload_stats;
 use token_monitor_core::gateway::GatewayHandle;
 use token_monitor_core::git_roi::compute_git_roi;
 use token_monitor_core::hooks::evaluate_hook;
@@ -50,7 +51,7 @@ fn print_help() {
          \x20 tm sync [--status] [--json]  Run E2EE multi-device sync (folder / WebDAV / Gist)\n\
          \x20 tm wsl-discover [--json]     Auto-discover WSL2 AI coding log directories\n\
          \x20 tm pricing-sync [source]     Preview online pricing sync (openrouter | litellm | <url>)\n\
-         \x20 tm gateway [start|status|probe] Run, inspect or probe built-in local AI FinOps Gateway (port 8641)\n\
+         \x20 tm gateway [start|status|probe|shield] Run, inspect, probe or check shield stats for local Gateway\n\
          \x20 tm wrapped [--period ...]    Generate shareable AI Coding Wrapped summary (week|month|year|all)\n\
          \x20 tm plugins [--presets] [--json] List installed plugins or builtin adapter presets\n"
     );
@@ -457,6 +458,22 @@ fn main() {
             } else if sub == "probe" {
                 let results = gw.probe_all_enabled();
                 println!("{}", serde_json::to_string_pretty(&results).unwrap_or_default());
+            } else if sub == "shield" {
+                let st = gw.status_json();
+                let out = json!({
+                    "shield": st.pointer("/config/shield").cloned().unwrap_or(Value::Null),
+                    "offloadStorage": get_offload_stats(&root),
+                    "metrics": {
+                        "offloadCount": st.pointer("/metrics/offloadCount").cloned().unwrap_or(json!(0)),
+                        "offloadTokensSaved": st.pointer("/metrics/offloadTokensSaved").cloned().unwrap_or(json!(0)),
+                        "offloadSavingsCny": st.pointer("/metrics/offloadSavingsCny").cloned().unwrap_or(json!(0.0)),
+                        "cacheStabilizedCount": st.pointer("/metrics/cacheStabilizedCount").cloned().unwrap_or(json!(0)),
+                        "cacheDriftCount": st.pointer("/metrics/cacheDriftCount").cloned().unwrap_or(json!(0)),
+                        "auxRoutedCount": st.pointer("/metrics/auxRoutedCount").cloned().unwrap_or(json!(0)),
+                        "totalCombinedSavingsCny": st.pointer("/metrics/totalCombinedSavingsCny").cloned().unwrap_or(json!(0.0)),
+                    }
+                });
+                println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
             } else {
                 println!("{}", serde_json::to_string_pretty(&gw.status_json()).unwrap_or_default());
             }

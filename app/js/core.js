@@ -6,21 +6,51 @@ export const callbacks = {
   openQuickClassifyDrawer: async () => {},
 };
 
-const UI_VERSION = '5.0.0';
+const UI_VERSION = '5.2.0';
 const VIEW_TITLES = {
   overview: '概览',
-  activity: '活跃热力图',
+  activity: '热力图与趋势',
   breakdown: '模型与项目',
-  finops: '省钱教练',
-  xray: '黑匣子与 X-Ray',
-  roi: 'Git 真实 ROI',
-  ecosystem: 'AI 联动与优化',
-  gateway: '本地 FinOps 网关',
-  wrapped: 'AI 编程战报',
+  gateway: '网关与遥测',
+  'gateway-shield': '三层省钱引擎',
+  ecosystem: 'MCP · Hooks 联动',
   sessions: '会话与归因',
-  tools: '9router 与导出',
+  xray: '黑匣子与 X-Ray',
+  finops: '降本雷达与沙盘',
+  roi: 'Git 真实 ROI',
+  wrapped: 'AI 编程战报',
+  tools: '9router 与数据导出',
   settings: '偏好设置',
 };
+
+const VIEW_GROUPS = {
+  activity: [
+    { id: 'activity', label: '热力图与趋势' },
+    { id: 'breakdown', label: '模型与项目' },
+  ],
+  gateway: [
+    { id: 'gateway', label: '网关与遥测' },
+    { id: 'gateway-shield', label: '三层省钱引擎' },
+    { id: 'ecosystem', label: 'MCP · Hooks 联动' },
+  ],
+  sessions: [
+    { id: 'sessions', label: '会话与归因' },
+    { id: 'xray', label: '黑匣子与 X-Ray' },
+  ],
+  finops: [
+    { id: 'finops', label: '降本雷达与沙盘' },
+    { id: 'roi', label: 'Git 真实 ROI' },
+  ],
+  wrapped: [
+    { id: 'wrapped', label: 'AI 编程战报' },
+    { id: 'tools', label: '9router 与数据导出' },
+  ],
+};
+
+const VIEW_PARENT = {};
+for (const [parent, tabs] of Object.entries(VIEW_GROUPS)) {
+  for (const t of tabs) VIEW_PARENT[t.id] = parent;
+}
 
 const tauriInvoke = window.__TAURI__?.core?.invoke || null;
 const tauriListen = window.__TAURI__?.event?.listen || null;
@@ -138,6 +168,12 @@ const api = {
     hasTauri ? safeInvoke('cmd_gateway_reset_breaker') : Promise.resolve({ ok: false }),
   gatewayProbeUpstream: upstream =>
     hasTauri ? safeInvoke('cmd_gateway_probe_upstream', { upstream }) : Promise.resolve({ ok: false, error: '需在原生桌面端测速' }),
+  gatewayProbeHeadroom: (baseUrl = 'http://127.0.0.1:8787') =>
+    hasTauri ? safeInvoke('cmd_gateway_probe_headroom', { baseUrl }) : Promise.resolve({ ok: false, error: '需在原生桌面端探测 Headroom' }),
+  gatewayOffloadStats: () =>
+    hasTauri ? safeInvoke('cmd_gateway_offload_stats') : Promise.resolve({ ok: true, dir: 'data/offload', fileCount: 0, totalBytes: 0 }),
+  gatewayClearOffloads: () =>
+    hasTauri ? safeInvoke('cmd_gateway_clear_offloads') : Promise.resolve({ ok: false, error: '需在原生桌面端清理暂存原件' }),
   listPlugins: () =>
     hasTauri ? safeInvoke('cmd_list_plugins') : Promise.resolve({ ok: true, plugins: [], presets: [], dir: 'adapters' }),
   sniffPlugin: (sampleJsonl, toolName = '') =>
@@ -163,11 +199,34 @@ const api = {
 let state = { data: null, activeView: 'overview', simInitialized: false };
 
 
+function renderSubtabBar(view) {
+  const bar = document.getElementById('subtabBar');
+  if (!bar) return;
+  const parent = VIEW_PARENT[view] || view;
+  const tabs = VIEW_GROUPS[parent];
+  if (!tabs || tabs.length <= 1) {
+    bar.style.display = 'none';
+    bar.innerHTML = '';
+    return;
+  }
+  bar.style.display = 'inline-flex';
+  bar.innerHTML = tabs
+    .map(t => `<button type="button" class="subtab-btn${t.id === view ? ' active' : ''}" data-subview="${esc(t.id)}">${esc(t.label)}</button>`)
+    .join('');
+}
+
+document.getElementById('subtabBar')?.addEventListener('click', e => {
+  const btn = e.target.closest('button[data-subview]');
+  if (btn) switchView(btn.dataset.subview);
+});
+
 // Navigation
 function switchView(view) {
   if (!VIEW_TITLES[view]) return;
   state.activeView = view;
-  document.querySelectorAll('.nav-item[data-view]').forEach(x => x.classList.toggle('active', x.dataset.view === view));
+  const parent = VIEW_PARENT[view] || view;
+  document.querySelectorAll('.nav-item[data-view]').forEach(x => x.classList.toggle('active', x.dataset.view === parent));
+  renderSubtabBar(view);
   document.querySelectorAll('.view').forEach(x => x.classList.toggle('active', x.id === 'view-' + view));
   document.getElementById('pageTitle').textContent = VIEW_TITLES[view] || view;
   if (view === 'settings') callbacks.loadSettings();
@@ -419,6 +478,8 @@ async function inspectSession(sessionId) {
 export {
   UI_VERSION,
   VIEW_TITLES,
+  VIEW_GROUPS,
+  VIEW_PARENT,
   tauriInvoke,
   tauriListen,
   hasTauri,

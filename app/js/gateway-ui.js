@@ -69,9 +69,35 @@ function collectSingleUpstreamFromRow(tr, idx) {
   };
 }
 
+function fmtBytes(b) {
+  b = Number(b) || 0;
+  if (b >= 1024 * 1024) return (b / (1024 * 1024)).toFixed(2) + ' MB';
+  if (b >= 1024) return (b / 1024).toFixed(1) + ' KB';
+  return b + ' B';
+}
+
+function setShieldMsg(text, isErr = false) {
+  const el = document.getElementById('shieldStatusMsg');
+  if (!el) return;
+  el.textContent = text;
+  el.style.color = isErr ? 'var(--red)' : 'var(--green)';
+}
+
 function collectGatewayConfigFromDom() {
   const rows = Array.from(document.querySelectorAll('#gwUpstreamsBody tr[data-up-idx]'));
-  const upstreams = rows.map((tr, idx) => collectSingleUpstreamFromRow(tr, idx));
+  const upstreams = rows.length
+    ? rows.map((tr, idx) => collectSingleUpstreamFromRow(tr, idx))
+    : ((gwConfigCache?.upstreams || []).map(u => ({
+        id: u.id,
+        enabled: u.enabled !== false,
+        name: u.name,
+        protocol: u.protocol,
+        baseUrl: u.baseUrl,
+        apiKey: '',
+        apiKeyEnc: '',
+        modelMatch: u.modelMatch || '',
+        priority: Number(u.priority ?? 10),
+      })));
 
   return {
     autoStart: Boolean(document.getElementById('gwAutoStart')?.checked),
@@ -94,6 +120,33 @@ function collectGatewayConfigFromDom() {
       budgetDowngradeThresholdPct: Number(document.getElementById('gwBudgetRoutePct')?.value || 80),
       budgetDowngradeSourceMatch: (document.getElementById('gwBudgetRouteMatch')?.value || '').trim(),
       budgetDowngradeTargetModel: (document.getElementById('gwBudgetRouteTarget')?.value || '').trim(),
+    },
+    shield: {
+      cacheGuard: {
+        enabled: Boolean(document.getElementById('shCacheEnabled')?.checked ?? true),
+        stabilizeTools: Boolean(document.getElementById('shCacheTools')?.checked ?? true),
+        injectAnthropicCacheControl: Boolean(document.getElementById('shCacheAnthropic')?.checked ?? true),
+        detectPrefixDrift: Boolean(document.getElementById('shCacheDrift')?.checked ?? true),
+      },
+      offload: {
+        mode: document.getElementById('shOffloadMode')?.value || 'balanced',
+        minBytes: Number(document.getElementById('shOffloadMinBytes')?.value || 8192),
+        saveOriginalFile: Boolean(document.getElementById('shOffloadSaveFile')?.checked ?? true),
+        retentionHours: Number(document.getElementById('shOffloadTtl')?.value || 48),
+        skipSourceCode: Boolean(document.getElementById('shOffloadSkipCode')?.checked ?? true),
+      },
+      auxRouting: {
+        enabled: Boolean(document.getElementById('shAuxEnabled')?.checked),
+        targetModel: (document.getElementById('shAuxTargetModel')?.value || '').trim(),
+        maxPromptChars: Number(document.getElementById('shAuxMaxChars')?.value || 2400),
+        lockFlagshipWhenToolsPresent: Boolean(document.getElementById('shAuxLockTools')?.checked ?? true),
+        intentKeywords: (document.getElementById('shAuxKeywords')?.value || '').trim(),
+      },
+      headroom: {
+        enabled: Boolean(document.getElementById('shHeadroomEnabled')?.checked),
+        baseUrl: (document.getElementById('shHeadroomUrl')?.value || 'http://127.0.0.1:8787').trim(),
+        failOpen: Boolean(document.getElementById('shHeadroomFailOpen')?.checked ?? true),
+      },
     },
   };
 }
@@ -124,7 +177,17 @@ function renderGatewayStatus(st, hydrateForm = false) {
       <div class="kpi"><div class="kpi-label">网关总请求 / 熔断拦截</div><div class="kpi-val num">${fmtNum(m.totalRequests || 0)} <span style="font-size:14px;color:var(--red)">/ ${m.blockedRequests || 0}</span></div><div class="kpi-sub">累计估算 ${fmtCny(m.totalCostCny || 0)}</div></div>
       <div class="kpi"><div class="kpi-label">中位首字延迟 (TTFT)</div><div class="kpi-val num">${m.medianTtftMs || 0} ms</div><div class="kpi-sub">流式首帧到达实时采样</div></div>
       <div class="kpi"><div class="kpi-label">平均吐字速度 (TPS)</div><div class="kpi-val num">${m.avgTps || 0} <span style="font-size:13px">tok/s</span></div><div class="kpi-sub">429/5xx 异常 ${m.error4295xxCount || 0} 次</div></div>
-      <div class="kpi"><div class="kpi-label">智能路由 / 预算降级 / 故障转移</div><div class="kpi-val num">${m.autoRoutedCount || 0} / ${m.budgetDowngradedCount || 0} / ${m.failoverCount || 0}</div><div class="kpi-sub">路由估算已省 <b style="color:var(--green)">${fmtCny(m.estimatedSavingsCny || 0)}</b></div></div>
+      <div class="kpi"><div class="kpi-label">智能路由 / 辅助分流 / 故障转移</div><div class="kpi-val num">${m.autoRoutedCount || 0} / ${m.auxRoutedCount || 0} / ${m.failoverCount || 0}</div><div class="kpi-sub">累计综合已省 <b style="color:var(--green)">${fmtCny(m.totalCombinedSavingsCny ?? m.estimatedSavingsCny ?? 0)}</b> · 漂移 ${m.cacheDriftCount || 0}</div></div>
+    `;
+  }
+
+  const shKpi = document.getElementById('shieldKpiGrid');
+  if (shKpi) {
+    shKpi.innerHTML = `
+      <div class="kpi"><div class="kpi-label">综合节省金额（路由 + 压缩）</div><div class="kpi-val num" style="color:var(--green)">${fmtCny(m.totalCombinedSavingsCny ?? m.estimatedSavingsCny ?? 0)}</div><div class="kpi-sub">路由 ${fmtCny(m.estimatedSavingsCny || 0)} · 落盘压缩 ${fmtCny(m.offloadSavingsCny || 0)}</div></div>
+      <div class="kpi"><div class="kpi-label">缓存保活优化 / 前缀漂移</div><div class="kpi-val num">${m.cacheStabilizedCount || 0} <span style="font-size:14px;color:${(m.cacheDriftCount || 0) > 0 ? 'var(--orange)' : 'var(--fg-tertiary)'}">/ ${m.cacheDriftCount || 0}</span></div><div class="kpi-sub">确定性排序 + Anthropic 断点保活</div></div>
+      <div class="kpi"><div class="kpi-label">原件落盘压缩次数</div><div class="kpi-val num">${m.offloadCount || 0}</div><div class="kpi-sub">已省估算 ${fmtNum(m.offloadTokensSaved || 0)} Tokens</div></div>
+      <div class="kpi"><div class="kpi-label">辅助意图分流 / 预算降级</div><div class="kpi-val num">${m.auxRoutedCount || 0} / ${m.budgetDowngradedCount || 0}</div><div class="kpi-sub">带工具主轮次自动锁死旗舰模型</div></div>
     `;
   }
 
@@ -166,6 +229,28 @@ function renderGatewayStatus(st, hydrateForm = false) {
     setVal('gwBudgetRoutePct', ar.budgetDowngradeThresholdPct ?? 80);
     setVal('gwBudgetRouteMatch', ar.budgetDowngradeSourceMatch || '');
     setVal('gwBudgetRouteTarget', ar.budgetDowngradeTargetModel || '');
+    const sh = c.shield || {};
+    const cg = sh.cacheGuard || {};
+    setChk('shCacheEnabled', cg.enabled !== false);
+    setChk('shCacheTools', cg.stabilizeTools !== false);
+    setChk('shCacheAnthropic', cg.injectAnthropicCacheControl !== false);
+    setChk('shCacheDrift', cg.detectPrefixDrift !== false);
+    const ol = sh.offload || {};
+    setVal('shOffloadMode', ol.mode || 'balanced');
+    setVal('shOffloadMinBytes', ol.minBytes ?? 8192);
+    setChk('shOffloadSaveFile', ol.saveOriginalFile !== false);
+    setVal('shOffloadTtl', ol.retentionHours ?? 48);
+    setChk('shOffloadSkipCode', ol.skipSourceCode !== false);
+    const ax = sh.auxRouting || {};
+    setChk('shAuxEnabled', ax.enabled);
+    setChk('shAuxLockTools', ax.lockFlagshipWhenToolsPresent !== false);
+    setVal('shAuxMaxChars', ax.maxPromptChars ?? 2400);
+    setVal('shAuxTargetModel', ax.targetModel || '');
+    setVal('shAuxKeywords', ax.intentKeywords || 'commit message,git commit,translate,翻译,润色,总结,summarize,解释一下,explain,format,格式化,起个标题,title');
+    const hr = sh.headroom || {};
+    setChk('shHeadroomEnabled', hr.enabled);
+    setVal('shHeadroomUrl', hr.baseUrl || 'http://127.0.0.1:8787');
+    setChk('shHeadroomFailOpen', hr.failOpen !== false);
     renderUpstreamsEditor(c.upstreams || []);
   }
 
@@ -200,11 +285,15 @@ function renderGatewayStatus(st, hydrateForm = false) {
       evBody.innerHTML = events.map(ev => {
         const dt = new Date(ev.timestampMs);
         const ts = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}:${String(dt.getSeconds()).padStart(2, '0')}`;
-        const routeLabel = ev.routeReason === 'budget_downgrade' ? '预算降级' : '短指令降级';
+        const routeLabel = ev.routeReason === 'budget_downgrade'
+          ? '预算降级'
+          : (ev.routeReason === 'aux_intent' ? '辅助分流' : '短指令降级');
         const saveTag = ev.savedCostCny > 0 ? ` <span style="color:var(--green);font-size:10.5px">省 ${fmtCny(ev.savedCostCny)}</span>` : '';
+        const offloadTag = ev.tokensSavedOffload > 0 ? ` <span class="badge green" style="font-size:10px">落盘省 ${fmtNum(ev.tokensSavedOffload)}</span>` : '';
+        const driftTag = ev.cacheDriftDetected ? ` <span class="badge orange" style="font-size:10px" title="${esc(ev.cacheDriftReason || '')}">缓存漂移</span>` : '';
         const modelHtml = ev.routedFrom
-          ? `<span class="mono">${esc(ev.model)}</span> <span class="badge" style="font-size:10px">${routeLabel} ← ${esc(ev.routedFrom)}</span>${saveTag}`
-          : `<span class="mono">${esc(ev.model)}</span>`;
+          ? `<span class="mono">${esc(ev.model)}</span> <span class="badge" style="font-size:10px">${routeLabel} ← ${esc(ev.routedFrom)}</span>${saveTag}${offloadTag}${driftTag}`
+          : `<span class="mono">${esc(ev.model)}</span>${offloadTag}${driftTag}`;
         const statusCls = ev.blocked ? 'red' : (ev.status >= 400 ? 'orange' : 'green');
         const note = ev.blocked
           ? `<span style="color:var(--red)">${esc(ev.blockReason)}</span>`
@@ -224,9 +313,19 @@ function renderGatewayStatus(st, hydrateForm = false) {
   }
 }
 
+async function refreshOffloadStats() {
+  const hint = document.getElementById('shOffloadDirHint');
+  if (!hint) return;
+  const r = await api.gatewayOffloadStats();
+  if (r?.ok) {
+    hint.textContent = `${r.dir || 'data/offload'} · ${r.fileCount || 0} 个文件 · ${fmtBytes(r.totalBytes || 0)}`;
+  }
+}
+
 async function refreshGateway(hydrateForm = false) {
   const st = await api.gatewayStatus();
   renderGatewayStatus(st, hydrateForm);
+  if (hydrateForm) refreshOffloadStats();
 }
 
 // -------- Declarative Adapter Plugins Manager (in Settings) --------
@@ -306,6 +405,49 @@ export function initGatewayAndPluginsUi() {
       setGwMsg('网关配置已保存（API Key 已加密落盘）');
     } else {
       setGwMsg(r?.error || '保存失败', true);
+    }
+  });
+
+  document.getElementById('btnShieldSave')?.addEventListener('click', async () => {
+    const cfg = collectGatewayConfigFromDom();
+    const r = await api.gatewaySaveConfig(cfg);
+    if (r?.ok) {
+      gwConfigCache = r.config;
+      renderGatewayStatus(r.status, true);
+      setShieldMsg('三层省钱引擎策略已保存并实时生效 ✓');
+    } else {
+      setShieldMsg(r?.error || '保存失败', true);
+    }
+  });
+
+  document.getElementById('btnClearOffloads')?.addEventListener('click', async () => {
+    const r = await api.gatewayClearOffloads();
+    if (r?.ok) {
+      setShieldMsg(`已清理 ${r.deletedFiles || 0} 个暂存原件，释放 ${fmtBytes(r.freedBytes || 0)}`);
+      await refreshOffloadStats();
+    } else {
+      setShieldMsg(r?.error || '清理失败', true);
+    }
+  });
+
+  document.getElementById('btnProbeHeadroom')?.addEventListener('click', async e => {
+    const btn = e.currentTarget;
+    const box = document.getElementById('shHeadroomStatsBox');
+    const url = (document.getElementById('shHeadroomUrl')?.value || 'http://127.0.0.1:8787').trim();
+    btn.disabled = true;
+    btn.textContent = '探测中…';
+    if (box) box.textContent = '正在探测 ' + url + '/stats …';
+    try {
+      const r = await api.gatewayProbeHeadroom(url);
+      if (box) box.textContent = JSON.stringify(r, null, 2);
+      if (r?.ok) {
+        setShieldMsg(`Headroom 在线 (${r.latencyMs || 0}ms)`);
+      } else {
+        setShieldMsg(r?.error || '未检测到本地 Headroom 服务', true);
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '探测 /stats';
     }
   });
 
@@ -456,7 +598,7 @@ export function onViewActivatedGateway(view) {
     clearInterval(gwPollTimer);
     gwPollTimer = null;
   }
-  if (view === 'gateway') {
+  if (view === 'gateway' || view === 'gateway-shield') {
     refreshGateway(true);
     gwPollTimer = setInterval(() => {
       if (!document.hidden) refreshGateway(false);

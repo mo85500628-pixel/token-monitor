@@ -64,15 +64,19 @@ test('2. HTML / CSS / DOM ID 完整性与内联脚本语法契约', () => {
   const mainHtml = fs.readFileSync(path.join(root, 'app', 'monitor-ui.html'), 'utf8');
   const coreSrc = fs.readFileSync(path.join(jsDir, 'core.js'), 'utf8');
 
-  // Verify every nav data-view has a #view-<id> container and a VIEW_TITLES entry
+  // Verify every nav data-view and every VIEW_TITLES entry has a #view-<id> container
   const titleBlockMatch = coreSrc.match(/const\s+VIEW_TITLES\s*=\s*\{([\s\S]*?)\};/);
   assert.ok(titleBlockMatch, 'VIEW_TITLES not found in core.js');
-  const viewTitles = new Set([...titleBlockMatch[1].matchAll(/^\s*([a-z0-9_-]+)\s*:/gm)].map(m => m[1]));
+  const viewTitles = new Set([...titleBlockMatch[1].matchAll(/^\s*(?:'([a-z0-9_-]+)'|([a-z0-9_-]+))\s*:/gm)].map(m => m[1] || m[2]));
   const navViews = [...mainHtml.matchAll(/class=["']nav-item[^"']*["'][^>]*data-view=["']([^"']+)["']/g)].map(m => m[1]);
-  assert.ok(navViews.length >= 12, `Expected >= 12 nav views, got ${navViews.length}`);
+  assert.equal(navViews.length, 7, `Expected 7 consolidated sidebar nav items, got ${navViews.length}: ${navViews.join(',')}`);
   for (const v of navViews) {
     assert.ok(mainHtml.includes(`id="view-${v}"`), `Missing section #view-${v} in monitor-ui.html`);
     assert.ok(viewTitles.has(v), `Missing VIEW_TITLES.${v} in core.js`);
+  }
+  assert.ok(viewTitles.size >= 13, `Expected >= 13 VIEW_TITLES (including gateway-shield), got ${viewTitles.size}`);
+  for (const v of viewTitles) {
+    assert.ok(mainHtml.includes(`id="view-${v}"`), `Missing section #view-${v} in monitor-ui.html`);
   }
 
   // Verify all getElementById() references resolve to HTML or dynamic JS templates
@@ -293,9 +297,12 @@ test('4. 前端全模块真实动态加载与全部 12 个视图渲染运行测�
       core: {
         invoke: async cmd => {
           if (cmd === 'cmd_get_data') return realSnap;
-          if (cmd === 'cmd_get_config') return { ok: true, version: '5.1.0', appearance: 'dark', hudVisible: false, config: { sources: [], groups: [], runtime: {} }, configuredKeys: {} };
-          if (cmd === 'cmd_gateway_status') return { running: false, address: '127.0.0.1:8641', metrics: { budgetDowngradedCount: 0, estimatedSavingsCny: 0 }, endpoints: {}, config: { host: '127.0.0.1', port: 8641, upstreams: [], circuitBreaker: {}, autoRouting: {} }, leaderboard: [], recentEvents: [] };
+          if (cmd === 'cmd_get_config') return { ok: true, version: '5.2.0', appearance: 'dark', hudVisible: false, config: { sources: [], groups: [], runtime: {} }, configuredKeys: {} };
+          if (cmd === 'cmd_gateway_status') return { running: false, address: '127.0.0.1:8641', metrics: { budgetDowngradedCount: 0, auxRoutedCount: 0, offloadCount: 0, offloadTokensSaved: 0, offloadSavingsCny: 0, cacheStabilizedCount: 0, cacheDriftCount: 0, estimatedSavingsCny: 0, totalCombinedSavingsCny: 0 }, endpoints: {}, config: { host: '127.0.0.1', port: 8641, upstreams: [], circuitBreaker: {}, autoRouting: {}, shield: { cacheGuard: {}, offload: {}, auxRouting: {}, headroom: {} } }, leaderboard: [], recentEvents: [] };
           if (cmd === 'cmd_gateway_probe_upstream') return { ok: true, reachable: true, latencyMs: 12, modelCount: 2 };
+          if (cmd === 'cmd_gateway_probe_headroom') return { ok: false, reachable: false, latencyMs: 5, error: 'not running' };
+          if (cmd === 'cmd_gateway_offload_stats') return { ok: true, dir: 'data/offload', fileCount: 0, totalBytes: 0 };
+          if (cmd === 'cmd_gateway_clear_offloads') return { ok: true, deletedFiles: 0, freedBytes: 0 };
           if (cmd === 'cmd_list_plugins') return { ok: true, dir: 'adapters', plugins: [], presets: [{ id: 'aider-jsonl', name: 'Aider 日志适配器', tool: 'Aider', fields: {} }], template: { id: 'demo', tool: 'Demo', fields: {} } };
           if (cmd === 'cmd_sniff_plugin') return { ok: true, sampledLines: 1, adapter: { id: 'demo-auto', tool: 'Demo', fields: {} }, detectedFields: {}, preview: { matchedRecords: 1 } };
           if (cmd === 'cmd_get_alert_config') return { ok: true, enabled: false, provider: 'feishu', hasWebhookUrl: false, webhookUrlPreview: '', cooldownSecs: 300, onBudgetAnomaly: true, onContextStoploss: true, onGatewayBreaker: true, recentDeliveries: [] };
@@ -399,6 +406,7 @@ test('5. tm.exe CLI 全核心子命令端到端验证', () => {
     ['quota', '--json'],
     ['gateway', 'status'],
     ['gateway', 'probe'],
+    ['gateway', 'shield'],
     ['plugins', '--json'],
     ['plugins', '--presets', '--json'],
     ['wrapped', '--period', 'month', '--redact'],

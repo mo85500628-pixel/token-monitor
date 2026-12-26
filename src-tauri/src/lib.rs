@@ -4,6 +4,7 @@ pub mod aggregator;
 pub mod alerts;
 pub mod balance;
 pub mod config;
+pub mod finops_shield;
 pub mod gateway;
 pub mod git_roi;
 pub mod hooks;

@@ -29,50 +29,32 @@
         <span>概览</span>
       </button>
       <button class="nav-item" data-view="activity">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="17" rx="3"/><path d="M8 2v4M16 2v4M3 10h18"/></svg>
-        <span>活跃热力图</span>
-      </button>
-      <button class="nav-item" data-view="breakdown">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V10M12 20V4M20 20v-7"/></svg>
-        <span>模型与项目</span>
+        <span>趋势与分布</span>
         <span class="nav-pill" id="navModelCount">-</span>
       </button>
 
-      <div class="nav-group">分析</div>
-      <button class="nav-item" data-view="finops">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
-        <span>省钱教练</span>
-        <span class="nav-pill" id="navFinopsCount">0</span>
-      </button>
-      <button class="nav-item" data-view="xray">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/><path d="M11 8v6M8 11h6"/></svg>
-        <span>黑匣子与 X-Ray</span>
-      </button>
-      <button class="nav-item" data-view="roi">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="12" r="3"/><path d="M8.6 7.4 15.4 10.6M8.6 16.6 15.4 13.4"/></svg>
-        <span>Git 真实 ROI</span>
-      </button>
-      <button class="nav-item" data-view="ecosystem">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
-        <span>AI 联动与优化</span>
-      </button>
+      <div class="nav-group">控费与排障</div>
       <button class="nav-item" data-view="gateway">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
         <span>本地网关</span>
         <span class="nav-pill" id="navGwStatus">OFF</span>
       </button>
-      <button class="nav-item" data-view="wrapped">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 14l3-3 2 2 4-4"/></svg>
-        <span>AI 编程战报</span>
-      </button>
       <button class="nav-item" data-view="sessions">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-        <span>会话与归因</span>
+        <span>会话与 X-Ray</span>
         <span class="nav-pill" id="navAnomalyCount">0</span>
       </button>
-      <button class="nav-item" data-view="tools">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4l3 2"/></svg>
-        <span>9router 与导出</span>
+      <button class="nav-item" data-view="finops">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+        <span>省钱与 ROI</span>
+        <span class="nav-pill" id="navFinopsCount">0</span>
+      </button>
+
+      <div class="nav-group">输出与系统</div>
+      <button class="nav-item" data-view="wrapped">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 14l3-3 2 2 4-4"/></svg>
+        <span>战报与导出</span>
       </button>
       <button class="nav-item" data-view="settings">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -122,6 +104,7 @@
     </header>
 
     <main class="content">
+      <div class="subtab-bar" id="subtabBar" style="display:none"></div>
       <!-- 1. Overview -->
       <section class="view active" id="view-overview">
         <div class="kpi-grid" id="kpiGrid" style="margin-bottom:14px"></div>
@@ -802,6 +785,73 @@
             <thead><tr><th>时间</th><th>协议</th><th>模型</th><th>上游 / 拦截原因</th><th>状态</th><th class="num">TTFT / TPS</th><th class="num">Tokens</th><th class="num">估算费用</th></tr></thead>
             <tbody id="gwEventsBody"></tbody>
           </table>
+        </div>
+      </section>
+
+      <!-- 10.5 Three-Layer Zero-Degradation FinOps Shield (v5.2) -->
+      <section class="view" id="view-gateway-shield">
+        <div class="section-head" style="margin-top:0">
+          <div>
+            <h2>三层零降质省钱引擎（Cache Guard · 原件落盘 · 辅助分流）</h2>
+            <span>内置纯 Rust 网关中间件，不动源码正文、不重压历史前缀、100% 兼容 Devsail 中转站</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <span id="shieldStatusMsg" style="font-size:12px;color:var(--fg-secondary)"></span>
+            <button class="btn primary" id="btnShieldSave">保存并应用策略</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid" id="shieldKpiGrid" style="margin-bottom:16px"></div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px">
+          <div class="card">
+            <div style="font-weight:600;margin-bottom:10px">第 1 层 · 缓存保活引擎（Cache Guard，0% 降质）</div>
+            <div class="setting-row"><div class="setting-label"><b>启用缓存保活</b><span>保持上游 KV Prompt Cache 稳定命中（享 1 折输入价）</span></div><input type="checkbox" id="shCacheEnabled" checked></div>
+            <div class="setting-row"><div class="setting-label"><b>tools 列表确定性排序</b><span>消除工具定义顺序抖动导致的前缀失效</span></div><input type="checkbox" id="shCacheTools" checked></div>
+            <div class="setting-row"><div class="setting-label"><b>Anthropic 自动补 cache_control</b><span>为长 system 与稳定历史轮次自动补 ephemeral 断点</span></div><input type="checkbox" id="shCacheAnthropic" checked></div>
+            <div class="setting-row"><div class="setting-label"><b>前缀漂移雷达</b><span>对比相邻轮次 SHA-256 哈希并在流水标红漂移原因</span></div><input type="checkbox" id="shCacheDrift" checked></div>
+          </div>
+
+          <div class="card">
+            <div style="font-weight:600;margin-bottom:10px">第 2 层 · 胖工具输出原件落盘（Local Offloading）</div>
+            <div class="setting-row">
+              <div class="setting-label"><b>压缩档位（仅作用于最新一轮非源码工具输出）</b><span>关闭 / 保真(≥16KB) / 均衡(≥8KB) / 强力(≥3KB)</span></div>
+              <select class="setting-select" id="shOffloadMode" style="width:128px">
+                <option value="off">关闭</option>
+                <option value="conservative">保真</option>
+                <option value="balanced" selected>均衡</option>
+                <option value="aggressive">强力</option>
+              </select>
+            </div>
+            <div class="setting-row"><div class="setting-label"><b>触发阈值 (字节) / 原件保留 (小时)</b><span>超长日志与大 JSON 数组自动落盘并保留报错上下文</span></div><div style="display:flex;gap:6px"><input type="number" min="1024" step="1024" class="setting-input" id="shOffloadMinBytes" style="width:88px" value="8192"><input type="number" min="1" max="720" class="setting-input" id="shOffloadTtl" style="width:68px" value="48"></div></div>
+            <div class="setting-row"><div class="setting-label"><b>保留完整原件至本机供 Agent 回查</b><span>模型可随时按摘要路径 Read/Grep 被折叠的细节</span></div><input type="checkbox" id="shOffloadSaveFile" checked></div>
+            <div class="setting-row"><div class="setting-label"><b>跳过源代码文件正文</b><span>防止删行/错位影响改代码质量（强烈建议开启）</span></div><input type="checkbox" id="shOffloadSkipCode" checked></div>
+            <div class="setting-row">
+              <div class="setting-label"><b>本地落盘目录占用</b><span id="shOffloadDirHint" class="mono">data/offload</span></div>
+              <button class="btn ghost" id="btnClearOffloads" type="button" style="height:28px;font-size:12px">清空暂存原件</button>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+          <div class="card">
+            <div style="font-weight:600;margin-bottom:10px">第 3 层 · 辅助轮次免费/快模型分流</div>
+            <div class="setting-row"><div class="setting-label"><b>启用辅助意图自动分流</b><span>总结/翻译/润色/commit message 等杂活自动走省钱模型</span></div><input type="checkbox" id="shAuxEnabled"></div>
+            <div class="setting-row"><div class="setting-label"><b>存在 tools 时锁死主力模型</b><span>确保编码与工具调用主轮次零降级</span></div><input type="checkbox" id="shAuxLockTools" checked></div>
+            <div class="setting-row"><div class="setting-label"><b>最大字符数 / 分流目标模型</b><span>例如 Devsail 免费模型 deepseek-v4.1-flash-1214-free</span></div><div style="display:flex;gap:6px"><input type="number" min="100" step="100" class="setting-input" id="shAuxMaxChars" style="width:76px" value="2400"><input type="text" class="setting-input" id="shAuxTargetModel" style="width:190px" placeholder="deepseek-v4.1-flash-1214-free"></div></div>
+            <div class="setting-row" style="flex-direction:column;align-items:stretch;gap:6px">
+              <div class="setting-label"><b>触发意图关键词（逗号分隔，大小写不敏感）</b></div>
+              <input type="text" class="setting-input" id="shAuxKeywords" style="width:100%" value="commit message,git commit,translate,翻译,润色,总结,summarize,解释一下,explain,format,格式化,起个标题,title">
+            </div>
+          </div>
+
+          <div class="card">
+            <div style="font-weight:600;margin-bottom:10px">可选外部桥接 · Headroom Proxy（:8787）</div>
+            <div class="setting-row"><div class="setting-label"><b>优先转发至本地 Headroom Proxy</b><span>仅在已自行运行 headroom proxy 时开启</span></div><input type="checkbox" id="shHeadroomEnabled"></div>
+            <div class="setting-row"><div class="setting-label"><b>Headroom 地址</b><span>默认 http://127.0.0.1:8787</span></div><div style="display:flex;gap:6px"><input type="text" class="setting-input" id="shHeadroomUrl" style="width:200px" value="http://127.0.0.1:8787"><button class="btn ghost" id="btnProbeHeadroom" type="button" style="height:30px">探测 /stats</button></div></div>
+            <div class="setting-row"><div class="setting-label"><b>故障自动直连兜底 (Fail-Open)</b><span>Headroom 未启动或异常时自动无缝直连上游渠道</span></div><input type="checkbox" id="shHeadroomFailOpen" checked></div>
+            <pre id="shHeadroomStatsBox" class="mono" style="margin-top:10px;padding:10px;border-radius:8px;background:rgba(0,0,0,.22);font-size:11.5px;max-height:140px;overflow:auto;color:var(--fg-secondary)">尚未探测 Headroom 服务。</pre>
+          </div>
         </div>
       </section>
 

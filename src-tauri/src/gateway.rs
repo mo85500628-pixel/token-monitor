@@ -1,5 +1,9 @@
 use crate::alerts::AlertDispatcher;
 use crate::config::{write_json_atomic, MonitorConfig};
+use crate::finops_shield::{
+    apply_cache_guard, apply_local_offload, matches_aux_intent, offload_dir, FinOpsShieldConfig,
+    SessionPrefixState,
+};
 use crate::platform::{protect_secret, unprotect_secret};
 use crate::pricing::{calculate_pricing, get_record_group, round2};
 use chrono::Local;
@@ -125,6 +129,8 @@ pub struct GatewayConfig {
     pub circuit_breaker: CircuitBreakerConfig,
     #[serde(default)]
     pub auto_routing: AutoRoutingConfig,
+    #[serde(default)]
+    pub shield: FinOpsShieldConfig,
 }
 
 impl Default for GatewayConfig {
@@ -136,6 +142,7 @@ impl Default for GatewayConfig {
             upstreams: Vec::new(),
             circuit_breaker: CircuitBreakerConfig::default(),
             auto_routing: AutoRoutingConfig::default(),
+            shield: FinOpsShieldConfig::default(),
         }
     }
 }
@@ -200,6 +207,16 @@ pub struct GatewayEvent {
     pub route_reason: String,
     #[serde(default)]
     pub saved_cost_cny: f64,
+    #[serde(default)]
+    pub tokens_saved_offload: i64,
+    #[serde(default)]
+    pub offload_savings_cny: f64,
+    #[serde(default)]
+    pub cache_drift_detected: bool,
+    #[serde(default)]
+    pub cache_drift_reason: String,
+    #[serde(default)]
+    pub cache_breakpoints_injected: u32,
 }
 
 #[derive(Default)]
@@ -220,7 +237,14 @@ struct GatewayRuntimeState {
     failover_count: u64,
     auto_routed_count: u64,
     budget_downgraded_count: u64,
+    aux_routed_count: u64,
     estimated_savings_cny: f64,
+    offload_count: u64,
+    offload_tokens_saved: i64,
+    offload_savings_cny: f64,
+    cache_stabilized_count: u64,
+    cache_drift_count: u64,
+    prefix_tracker: HashMap<String, SessionPrefixState>,
     error_429_5xx_count: u64,
     total_cost_cny: f64,
     session_cost_cny: HashMap<String, f64>,
@@ -352,6 +376,7 @@ impl GatewayHandle {
         let monitor_cfg = self.monitor_cfg.clone();
         let alerts_arc = self.alerts.clone();
         let state = self.state.clone();
+        let app_dir = self.app_dir.clone();
         let log_path = self.app_dir.join("data").join("gateway-events.jsonl");
 
         thread::spawn(move || {
@@ -365,9 +390,10 @@ impl GatewayHandle {
                         let mon_arc = monitor_cfg.clone();
                         let al_arc = alerts_arc.clone();
                         let st_arc = state.clone();
+                        let ad = app_dir.clone();
                         let lp = log_path.clone();
                         thread::spawn(move || {
-                            handle_connection(stream, cfg_arc, mon_arc, al_arc, st_arc, lp);
+                            handle_connection(stream, cfg_arc, mon_arc, al_arc, st_arc, ad, lp);
                         });
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -577,7 +603,13 @@ impl GatewayHandle {
             failover,
             auto_routed,
             budget_downgraded,
+            aux_routed,
             est_savings,
+            offload_cnt,
+            offload_tok,
+            offload_sav,
+            cache_stab,
+            cache_drift,
             err_cnt,
             total_cost,
             median_ttft,
@@ -650,7 +682,13 @@ impl GatewayHandle {
                 st.failover_count,
                 st.auto_routed_count,
                 st.budget_downgraded_count,
+                st.aux_routed_count,
                 round2(st.estimated_savings_cny),
+                st.offload_count,
+                st.offload_tokens_saved,
+                round2(st.offload_savings_cny),
+                st.cache_stabilized_count,
+                st.cache_drift_count,
                 st.error_429_5xx_count,
                 round2(st.total_cost_cny),
                 med_ttft,
@@ -659,8 +697,10 @@ impl GatewayHandle {
                 lb,
             )
         } else {
-            (0, 0, 0, 0, 0, 0.0, 0, 0.0, 0, 0.0, Vec::new(), Vec::new())
+            (0, 0, 0, 0, 0, 0, 0.0, 0, 0, 0.0, 0, 0, 0, 0.0, 0, 0.0, Vec::new(), Vec::new())
         };
+
+        let combined_savings = round2(est_savings + offload_sav);
 
         json!({
             "running": running,
@@ -677,7 +717,14 @@ impl GatewayHandle {
                 "failoverCount": failover,
                 "autoRoutedCount": auto_routed,
                 "budgetDowngradedCount": budget_downgraded,
+                "auxRoutedCount": aux_routed,
                 "estimatedSavingsCny": est_savings,
+                "offloadCount": offload_cnt,
+                "offloadTokensSaved": offload_tok,
+                "offloadSavingsCny": offload_sav,
+                "cacheStabilizedCount": cache_stab,
+                "cacheDriftCount": cache_drift,
+                "totalCombinedSavingsCny": combined_savings,
                 "error4295xxCount": err_cnt,
                 "totalCostCny": total_cost,
                 "medianTtftMs": median_ttft,
@@ -735,6 +782,7 @@ fn sanitize_gateway_config(cfg: &GatewayConfig) -> Value {
         "upstreams": ups,
         "circuitBreaker": cfg.circuit_breaker,
         "autoRouting": cfg.auto_routing,
+        "shield": cfg.shield,
     })
 }
 
@@ -978,8 +1026,21 @@ fn record_event_and_persist(
             st.auto_routed_count += 1;
             if ev.route_reason == "budget_downgrade" {
                 st.budget_downgraded_count += 1;
+            } else if ev.route_reason == "aux_intent" {
+                st.aux_routed_count += 1;
             }
             st.estimated_savings_cny += ev.saved_cost_cny;
+        }
+        if ev.tokens_saved_offload > 0 {
+            st.offload_count += 1;
+            st.offload_tokens_saved += ev.tokens_saved_offload;
+            st.offload_savings_cny += ev.offload_savings_cny;
+        }
+        if ev.cache_breakpoints_injected > 0 {
+            st.cache_stabilized_count += 1;
+        }
+        if ev.cache_drift_detected {
+            st.cache_drift_count += 1;
         }
         if ev.status == 429 || ev.status >= 500 {
             st.error_429_5xx_count += 1;
@@ -1108,6 +1169,7 @@ fn handle_connection(
     mon_arc: Arc<Mutex<Option<MonitorConfig>>>,
     alerts_arc: Arc<Mutex<Option<Arc<AlertDispatcher>>>>,
     state: Arc<Mutex<GatewayRuntimeState>>,
+    app_dir: PathBuf,
     log_path: PathBuf,
 ) {
     let Ok(req) = read_http_request(&mut stream) else {
@@ -1271,6 +1333,11 @@ fn handle_connection(
                 block_reason: block_reason.clone(),
                 route_reason: String::new(),
                 saved_cost_cny: 0.0,
+                tokens_saved_offload: 0,
+                offload_savings_cny: 0.0,
+                cache_drift_detected: false,
+                cache_drift_reason: String::new(),
+                cache_breakpoints_injected: 0,
             };
             record_event_and_persist(&state, &log_path, ev);
             if let Some(dispatcher) = alerts_arc.lock().ok().and_then(|g| g.clone()) {
@@ -1298,14 +1365,46 @@ fn handle_connection(
         }
     }
 
-    // 2. Smart Auto-Routing (budget-aware downgrade first, then short prompt downgrade)
+    // 2. Three-Layer Zero-Degradation Shield (Cache Guard + Local Offloading) & Smart Auto-Routing
     let mut routed_from = String::new();
     let mut route_reason = String::new();
     let mut forward_path = req.path.clone();
     let mut forward_body = req.body.clone();
+    let mut body_dirty = false;
+    let mut offload_tokens_saved = 0i64;
+    let mut cache_drift_detected = false;
+    let mut cache_drift_reason = String::new();
+    let mut cache_breakpoints_injected = 0u32;
     let mon_opt = mon_arc.lock().ok().and_then(|g| g.clone());
 
     if req.method == "POST" {
+        if let Some(ref mut bj) = body_json {
+            // Layer 1: Cache Guard (deterministic tool order + Anthropic cache_control + prefix drift)
+            let cg_res = if let Ok(mut st) = state.lock() {
+                apply_cache_guard(bj, &protocol, &session, &gw_cfg.shield.cache_guard, &mut st.prefix_tracker)
+            } else {
+                Default::default()
+            };
+            if cg_res.body_modified {
+                body_dirty = true;
+            }
+            if cg_res.tools_stabilized && cg_res.breakpoints_injected == 0 {
+                cache_breakpoints_injected = 1;
+            } else {
+                cache_breakpoints_injected = cg_res.breakpoints_injected;
+            }
+            cache_drift_detected = cg_res.drift_detected;
+            cache_drift_reason = cg_res.drift_reason;
+
+            // Layer 2: Local Offloading (only trailing latest non-code tool outputs)
+            let off_dir = offload_dir(&app_dir);
+            let off_res = apply_local_offload(bj, &protocol, &gw_cfg.shield.offload, &off_dir);
+            if off_res.offloaded_count > 0 {
+                body_dirty = true;
+                offload_tokens_saved = off_res.est_tokens_saved;
+            }
+        }
+
         let ar = &gw_cfg.auto_routing;
         let budget_target = ar.budget_downgrade_target_model.trim().to_string();
         let mut downgraded = false;
@@ -1340,11 +1439,37 @@ fn handle_connection(
                     if let Some(obj) = bj.as_object_mut() {
                         obj.insert("model".into(), Value::String(budget_target.clone()));
                     }
-                    if let Ok(bytes) = serde_json::to_vec(bj) {
-                        forward_body = bytes;
-                    }
+                    body_dirty = true;
                 }
                 downgraded = true;
+            }
+        }
+
+        // Layer 3: Auxiliary Intent Routing (locks flagship whenever tools are present)
+        if !downgraded && gw_cfg.shield.aux_routing.enabled && !gw_cfg.shield.aux_routing.target_model.trim().is_empty() {
+            if let Some(ref mut bj) = body_json {
+                let (chars, has_tools) = extract_prompt_chars_and_tools(bj);
+                let target = gw_cfg.shield.aux_routing.target_model.trim().to_string();
+                if !model.is_empty()
+                    && model != target
+                    && matches_aux_intent(bj, &gw_cfg.shield.aux_routing, chars, has_tools)
+                {
+                    routed_from = model.clone();
+                    route_reason = "aux_intent".into();
+                    if protocol == "gemini" {
+                        let from_seg = format!("/models/{}:", model);
+                        let to_seg = format!("/models/{}:", target);
+                        if forward_path.contains(&from_seg) {
+                            forward_path = forward_path.replace(&from_seg, &to_seg);
+                        }
+                    }
+                    model = target.clone();
+                    if let Some(obj) = bj.as_object_mut() {
+                        obj.insert("model".into(), Value::String(target));
+                    }
+                    body_dirty = true;
+                    downgraded = true;
+                }
             }
         }
 
@@ -1371,16 +1496,42 @@ fn handle_connection(
                     if let Some(obj) = bj.as_object_mut() {
                         obj.insert("model".into(), Value::String(target));
                     }
-                    if let Ok(bytes) = serde_json::to_vec(bj) {
-                        forward_body = bytes;
-                    }
+                    body_dirty = true;
+                }
+            }
+        }
+
+        if body_dirty {
+            if let Some(ref bj) = body_json {
+                if let Ok(bytes) = serde_json::to_vec(bj) {
+                    forward_body = bytes;
                 }
             }
         }
     }
 
-    // 3. Select candidate upstreams (matched model_match first, then wildcards, sorted by priority)
-    let candidates = select_candidate_upstreams(&gw_cfg.upstreams, &protocol, &model);
+    // 3. Select candidate upstreams (optional Headroom bridge first, then matched model_match, then wildcards)
+    let mut candidates = select_candidate_upstreams(&gw_cfg.upstreams, &protocol, &model);
+    let headroom_prepended = gw_cfg.shield.headroom.enabled
+        && !gw_cfg.shield.headroom.base_url.trim().is_empty();
+    if headroom_prepended {
+        let hr_up = GatewayUpstream {
+            id: "headroom-bridge".into(),
+            name: "Headroom Proxy".into(),
+            protocol: protocol.clone(),
+            base_url: gw_cfg.shield.headroom.base_url.trim().trim_end_matches('/').to_string(),
+            api_key: String::new(),
+            api_key_enc: String::new(),
+            model_match: String::new(),
+            priority: -100,
+            enabled: true,
+        };
+        if gw_cfg.shield.headroom.fail_open {
+            candidates.insert(0, hr_up);
+        } else {
+            candidates = vec![hr_up];
+        }
+    }
 
     if candidates.is_empty() {
         write_json_response(
@@ -1470,7 +1621,8 @@ fn handle_connection(
             Err(ureq::Error::Status(code, resp)) => {
                 last_err_status = code;
                 last_err_body = resp.into_string().unwrap_or_default();
-                let should_failover = gw_cfg.auto_routing.failover_on_429_5xx
+                let hr_fail_open = headroom_prepended && idx == 0 && gw_cfg.shield.headroom.fail_open;
+                let should_failover = (gw_cfg.auto_routing.failover_on_429_5xx || hr_fail_open)
                     && (code == 429 || code >= 500)
                     && idx + 1 < candidates.len();
                 if should_failover {
@@ -1481,7 +1633,8 @@ fn handle_connection(
             Err(ureq::Error::Transport(t)) => {
                 last_err_status = 502;
                 last_err_body = json!({ "error": { "message": format!("上游连接失败: {t}") } }).to_string();
-                if gw_cfg.auto_routing.failover_on_429_5xx && idx + 1 < candidates.len() {
+                let hr_fail_open = headroom_prepended && idx == 0 && gw_cfg.shield.headroom.fail_open;
+                if (gw_cfg.auto_routing.failover_on_429_5xx || hr_fail_open) && idx + 1 < candidates.len() {
                     continue;
                 }
                 break;
@@ -1516,6 +1669,11 @@ fn handle_connection(
             block_reason: String::new(),
             route_reason,
             saved_cost_cny: 0.0,
+            tokens_saved_offload: 0,
+            offload_savings_cny: 0.0,
+            cache_drift_detected,
+            cache_drift_reason,
+            cache_breakpoints_injected,
         };
         record_event_and_persist(&state, &log_path, ev);
     let body_bytes = last_err_body.as_bytes();
@@ -1646,6 +1804,12 @@ fn handle_connection(
         0.0
     };
 
+    let offload_savings_cny = if offload_tokens_saved > 0 {
+        round2(estimate_cost_cny(&mon_opt, &final_model, offload_tokens_saved, 0, 0, 0, now_ms))
+    } else {
+        0.0
+    };
+
     let ev = GatewayEvent {
         id: req_id,
         timestamp_ms: now_ms,
@@ -1671,6 +1835,11 @@ fn handle_connection(
         block_reason: String::new(),
         route_reason,
         saved_cost_cny,
+        tokens_saved_offload: offload_tokens_saved,
+        offload_savings_cny,
+        cache_drift_detected,
+        cache_drift_reason,
+        cache_breakpoints_injected,
     };
     record_event_and_persist(&state, &log_path, ev);
     graceful_finish(&mut stream);

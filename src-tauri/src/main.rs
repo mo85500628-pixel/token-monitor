@@ -8,6 +8,7 @@ use token_monitor_core::balance::{
     refresh_all_balances, reset_balance_baseline, set_provider_api_key, BalanceSnapshot,
 };
 use token_monitor_core::config::{self, load_monitor_config, write_json_atomic, MonitorConfig};
+use token_monitor_core::finops_shield;
 use token_monitor_core::gateway::{self, GatewayConfig, GatewayHandle, GatewayUpstream};
 use token_monitor_core::git_roi;
 use token_monitor_core::ledger::{
@@ -2333,6 +2334,26 @@ async fn cmd_gateway_probe_upstream(
 }
 
 #[tauri::command]
+async fn cmd_gateway_probe_headroom(base_url: Option<String>) -> Result<Value, String> {
+    let url = base_url
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:8787".into());
+    tauri::async_runtime::spawn_blocking(move || finops_shield::probe_headroom_stats(&url))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn cmd_gateway_offload_stats(paths: State<'_, AppPaths>) -> Result<Value, String> {
+    Ok(finops_shield::get_offload_stats(&paths.app_dir))
+}
+
+#[tauri::command]
+async fn cmd_gateway_clear_offloads(paths: State<'_, AppPaths>) -> Result<Value, String> {
+    finops_shield::clear_offload_files(&paths.app_dir)
+}
+
+#[tauri::command]
 async fn cmd_list_plugins(paths: State<'_, AppPaths>) -> Result<Value, String> {
     let root = paths.app_dir.clone();
     let list = plugins::list_declarative_adapters(&root);
@@ -2690,6 +2711,9 @@ fn main() {
             cmd_gateway_save_config,
             cmd_gateway_reset_breaker,
             cmd_gateway_probe_upstream,
+            cmd_gateway_probe_headroom,
+            cmd_gateway_offload_stats,
+            cmd_gateway_clear_offloads,
             cmd_list_plugins,
             cmd_sniff_plugin,
             cmd_save_plugin,
@@ -4784,6 +4808,7 @@ mod tests {
                 failover_on_429_5xx: true,
                 ..Default::default()
             },
+            shield: Default::default(),
         };
         gw.save_config(gw_cfg).unwrap();
         let addr = gw.start().unwrap();
@@ -5125,6 +5150,7 @@ mod tests {
                 budget_downgrade_target_model: "deepseek-v4.1-flash".into(),
                 budget_downgrade_source_match: "claude".into(),
             },
+            shield: Default::default(),
         })
         .unwrap();
 
@@ -5342,6 +5368,7 @@ mod tests {
                 max_context_tokens: 0,
             },
             auto_routing: gateway::AutoRoutingConfig::default(),
+            shield: Default::default(),
         })
         .unwrap();
         let addr = gw.start().unwrap();
@@ -5453,6 +5480,7 @@ mod tests {
                 ..Default::default()
             },
             auto_routing: gateway::AutoRoutingConfig::default(),
+            shield: Default::default(),
         })
         .unwrap();
 
@@ -5487,6 +5515,229 @@ mod tests {
         let tps = ev.get("tps").and_then(|x| x.as_f64()).unwrap_or(0.0);
         assert!(latency_ms >= 100, "Expected latency >= 100ms, got {latency_ms}");
         assert!(tps > 0.0 && tps < 200.0, "Non-streaming TPS must use latency_ms (got {tps} for 12 tok / {latency_ms}ms)");
+
+        gw.stop();
+        let _ = done_tx.send(());
+        let _ = srv.join();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_v52_cache_guard_tools_sort_anthropic_breakpoints_and_drift() {
+        let mut tracker = HashMap::new();
+        let cfg = finops_shield::CacheGuardConfig::default();
+        let long_sys = "You are a senior Rust engineer. ".repeat(16);
+        let mut body1 = json!({
+            "model": "claude-sonnet-5",
+            "system": long_sys,
+            "tools": [
+                { "name": "zeta_tool", "input_schema": {} },
+                { "name": "alpha_tool", "input_schema": {} }
+            ],
+            "messages": [
+                { "role": "user", "content": "turn 1" },
+                { "role": "assistant", "content": "reply 1" },
+                { "role": "user", "content": "turn 2" },
+                { "role": "assistant", "content": "reply 2" }
+            ]
+        });
+
+        let r1 = finops_shield::apply_cache_guard(&mut body1, "anthropic", "sess-cg", &cfg, &mut tracker);
+        assert!(r1.tools_stabilized);
+        assert_eq!(r1.breakpoints_injected, 2);
+        assert!(!r1.drift_detected);
+        assert_eq!(body1.pointer("/tools/0/name").and_then(|x| x.as_str()), Some("alpha_tool"));
+        assert_eq!(body1.pointer("/system/0/cache_control/type").and_then(|x| x.as_str()), Some("ephemeral"));
+
+        // Second turn appends cleanly -> zero drift
+        let mut body2 = body1.clone();
+        body2["messages"].as_array_mut().unwrap().push(json!({ "role": "user", "content": "turn 3" }));
+        let r2 = finops_shield::apply_cache_guard(&mut body2, "anthropic", "sess-cg", &cfg, &mut tracker);
+        assert!(!r2.drift_detected);
+
+        // Mutating earlier message triggers history_mutated drift
+        let mut body3 = body2.clone();
+        body3["messages"][0] = json!({ "role": "user", "content": "tampered turn 1" });
+        let r3 = finops_shield::apply_cache_guard(&mut body3, "anthropic", "sess-cg", &cfg, &mut tracker);
+        assert!(r3.drift_detected);
+        assert!(r3.drift_reason.contains("history_mutated"));
+    }
+
+    #[test]
+    fn test_v52_local_offload_preserves_source_code_and_history_saves_original() {
+        let tmp = std::env::temp_dir().join(format!("tm-v52-offload-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let off_dir = finops_shield::offload_dir(&tmp);
+        let cfg = finops_shield::OffloadConfig {
+            mode: "balanced".into(),
+            min_bytes: 4096,
+            save_original_file: true,
+            retention_hours: 48,
+            skip_source_code: true,
+        };
+
+        // 1. Verbose build log (>10KB) with error line in middle
+        let mut log_lines = Vec::new();
+        for i in 0..220 {
+            if i == 110 {
+                log_lines.push("ERROR[E0425]: cannot find value `missing_var` in this scope".to_string());
+            } else {
+                log_lines.push(format!("INFO compiling crate module_number_{i} ... progress ok [100%] padding_padding_padding"));
+            }
+        }
+        let big_log = log_lines.join("\n");
+
+        // 2. Source code block (>8KB) MUST be skipped completely
+        let mut src_lines = Vec::new();
+        for i in 0..160 {
+            src_lines.push(format!("pub fn helper_func_{i}(x: i32) -> i32 {{ let y = x + {i}; y * 2 }}"));
+        }
+        let big_src = src_lines.join("\n");
+        assert!(finops_shield::looks_like_source_code(&big_src));
+
+        let mut body = json!({
+            "model": "deepseek-v4.1-flash",
+            "messages": [
+                { "role": "tool", "content": big_log.clone() }, // Earlier history turn -> MUST NOT change
+                { "role": "assistant", "content": "working on it" },
+                { "role": "tool", "content": big_src.clone() }, // Trailing source code -> MUST NOT change
+                { "role": "tool", "content": big_log.clone() }  // Trailing verbose log -> MUST offload
+            ]
+        });
+
+        let res = finops_shield::apply_local_offload(&mut body, "openai", &cfg, &off_dir);
+        assert_eq!(res.offloaded_count, 1);
+        assert!(res.est_tokens_saved > 500);
+        assert_eq!(res.saved_files.len(), 1);
+        assert!(std::path::Path::new(&res.saved_files[0]).is_file());
+        // Earlier history untouched
+        assert_eq!(body["messages"][0]["content"].as_str().unwrap(), big_log);
+        // Trailing source code untouched
+        assert_eq!(body["messages"][2]["content"].as_str().unwrap(), big_src);
+        // Trailing log keeps error line and offload path
+        let compacted = body["messages"][3]["content"].as_str().unwrap();
+        assert!(compacted.contains("ERROR[E0425]"));
+        assert!(compacted.contains("[Token Monitor Offload:"));
+        assert!(compacted.len() < big_log.len() / 2);
+
+        // Stats & clear
+        let st = finops_shield::get_offload_stats(&tmp);
+        assert_eq!(st.get("fileCount").and_then(|x| x.as_u64()), Some(1));
+        let clr = finops_shield::clear_offload_files(&tmp).unwrap();
+        assert_eq!(clr.get("deletedFiles").and_then(|x| x.as_u64()), Some(1));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_v52_gateway_aux_routing_and_headroom_fail_open() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let tmp = std::env::temp_dir().join(format!("tm-v52-gw-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let last_model = Arc::new(Mutex::new(String::new()));
+        let lm_bg = last_model.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up_port = listener.local_addr().unwrap().port();
+        let srv = std::thread::spawn(move || {
+            let mut keep_alive = Vec::new();
+            for conn in listener.incoming().take(2) {
+                let Ok(mut s) = conn else { break };
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut expected_total: Option<usize> = None;
+                while let Ok(n) = s.read(&mut chunk) {
+                    if n == 0 { break; }
+                    raw.extend_from_slice(&chunk[..n]);
+                    if expected_total.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let hdr = String::from_utf8_lossy(&raw[..pos]);
+                            let cl = hdr.lines().find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                if k.trim().eq_ignore_ascii_case("content-length") { v.trim().parse::<usize>().ok() } else { None }
+                            }).unwrap_or(0);
+                            expected_total = Some(pos + 4 + cl);
+                        }
+                    }
+                    if let Some(tot) = expected_total { if raw.len() >= tot { break; } }
+                }
+                let text = String::from_utf8_lossy(&raw);
+                let req_model = text.split("\r\n\r\n").nth(1)
+                    .and_then(|b| serde_json::from_str::<Value>(b).ok())
+                    .and_then(|v| v.get("model").and_then(|x| x.as_str()).map(|s| s.to_string()))
+                    .unwrap_or_default();
+                *lm_bg.lock().unwrap() = req_model.clone();
+                let body = json!({
+                    "model": req_model,
+                    "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                    "usage": {"prompt_tokens": 20, "completion_tokens": 10}
+                }).to_string();
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = s.write_all(resp.as_bytes());
+                let _ = s.flush();
+                keep_alive.push(s);
+            }
+            let _ = done_rx.recv_timeout(std::time::Duration::from_secs(3));
+        });
+
+        // Dead port for Headroom to prove fail-open falls back seamlessly
+        let dead_hr_port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let gw_port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let gw = gateway::GatewayHandle::new(tmp.clone(), None);
+        let mut shield = finops_shield::FinOpsShieldConfig::default();
+        shield.aux_routing.enabled = true;
+        shield.aux_routing.target_model = "deepseek-v4.1-flash-1214-free".into();
+        shield.headroom.enabled = true;
+        shield.headroom.base_url = format!("http://127.0.0.1:{dead_hr_port}");
+        shield.headroom.fail_open = true;
+
+        gw.save_config(gateway::GatewayConfig {
+            auto_start: false,
+            host: "127.0.0.1".into(),
+            port: gw_port,
+            upstreams: vec![gateway::GatewayUpstream {
+                id: "up-mock".into(),
+                name: "Mock-Direct".into(),
+                protocol: "openai".into(),
+                base_url: format!("http://127.0.0.1:{up_port}/v1"),
+                api_key: String::new(),
+                api_key_enc: String::new(),
+                model_match: String::new(),
+                priority: 1,
+                enabled: true,
+            }],
+            circuit_breaker: gateway::CircuitBreakerConfig { enabled: false, ..Default::default() },
+            auto_routing: gateway::AutoRoutingConfig::default(),
+            shield,
+        }).unwrap();
+
+        let addr = gw.start().unwrap();
+        let agent = ureq::AgentBuilder::new().try_proxy_from_env(false).build();
+
+        // 1. Auxiliary intent WITHOUT tools -> routes to free model + fail-open to Mock-Direct
+        let r1 = agent.post(&format!("http://{addr}/v1/chat/completions")).send_json(&json!({
+            "model": "claude-opus-5-5-medium",
+            "messages": [{"role": "user", "content": "请帮我写一段 git commit message"}]
+        })).unwrap();
+        assert_eq!(r1.status(), 200);
+        assert_eq!(last_model.lock().unwrap().as_str(), "deepseek-v4.1-flash-1214-free");
+
+        // 2. Same intent WITH tools present -> flagship MUST stay locked!
+        let r2 = agent.post(&format!("http://{addr}/v1/chat/completions")).send_json(&json!({
+            "model": "claude-opus-5-5-medium",
+            "tools": [{"type": "function", "function": {"name": "read_file"}}],
+            "messages": [{"role": "user", "content": "请帮我总结并修改代码"}]
+        })).unwrap();
+        assert_eq!(r2.status(), 200);
+        assert_eq!(last_model.lock().unwrap().as_str(), "claude-opus-5-5-medium");
+
+        let st = gw.status_json();
+        assert_eq!(st.pointer("/metrics/auxRoutedCount").and_then(|x| x.as_u64()), Some(1));
+        assert_eq!(st.pointer("/metrics/failoverCount").and_then(|x| x.as_u64()), Some(2));
 
         gw.stop();
         let _ = done_tx.send(());
