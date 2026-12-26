@@ -369,7 +369,24 @@ fn send_windows_toast(title: &str, message: &str) {
     });
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+fn send_windows_toast(title: &str, message: &str) {
+    let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let script = format!(
+        "display notification \"{}\" with title \"{}\"",
+        esc(message),
+        esc(title)
+    );
+    std::thread::spawn(move || {
+        let _ = Command::new("osascript")
+            .args(["-e", &script])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    });
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn send_windows_toast(_title: &str, _message: &str) {}
 
 fn notify_and_broadcast(app: &AppHandle, engine: &SharedEngine, data: &Value) {
@@ -984,6 +1001,16 @@ async fn cmd_get_config(
                     auto_start = st.success();
                 }
             }
+            #[cfg(target_os = "macos")]
+            {
+                if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+                    let plist = home
+                        .join("Library")
+                        .join("LaunchAgents")
+                        .join("com.local.token-monitor.plist");
+                    auto_start = plist.is_file();
+                }
+            }
             let key_status = list_configured_key_status(&secrets_path);
             let pricing_backup_available = backup_path.exists();
             (auto_start, key_status, pricing_backup_available)
@@ -1133,6 +1160,43 @@ async fn cmd_set_autostart(enabled: bool) -> Result<Value, String> {
             ]);
         }
         let _ = cmd.status();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .ok_or_else(|| "无法获取 HOME 目录".to_string())?;
+        let agents_dir = home.join("Library").join("LaunchAgents");
+        let plist_path = agents_dir.join("com.local.token-monitor.plist");
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let exe_xml = exe
+                .to_string_lossy()
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            fs::create_dir_all(&agents_dir).map_err(|e| e.to_string())?;
+            let plist = format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.local.token-monitor</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{exe_xml}</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+</dict>
+</plist>
+"#
+            );
+            fs::write(&plist_path, plist).map_err(|e| e.to_string())?;
+        } else if plist_path.exists() {
+            let _ = fs::remove_file(&plist_path);
+        }
     }
     Ok(json!({ "ok": true, "enabled": enabled }))
 }
@@ -1688,7 +1752,29 @@ async fn cmd_pick_folder() -> Result<Value, String> {
         let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
         return Ok(json!({ "ok": !path.is_empty(), "path": path }));
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("osascript")
+            .args([
+                "-e",
+                r#"POSIX path of (choose folder with prompt "选择 AI 工具本地日志根目录")"#,
+            ])
+            .output();
+        if let Ok(o) = out {
+            if o.status.success() {
+                let raw = String::from_utf8_lossy(&o.stdout);
+                let trimmed = raw.trim();
+                let path = if trimmed.len() > 1 {
+                    trimmed.trim_end_matches('/').to_string()
+                } else {
+                    trimmed.to_string()
+                };
+                return Ok(json!({ "ok": !path.is_empty(), "path": path }));
+            }
+        }
+        return Ok(json!({ "ok": false, "path": "" }));
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     Ok(json!({ "ok": false, "path": "" }))
 }
 
@@ -6901,6 +6987,31 @@ mod tests {
         let st = gw.status_json();
         assert_eq!(st.pointer("/metrics/totalRequests").and_then(|x| x.as_u64()), Some(1));
         assert_eq!(st.pointer("/metrics/totalCostCny").and_then(|x| x.as_f64()), Some(1.25));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_resolve_source_root_expands_home_and_defaults_cleanly() {
+        let tmp = std::env::temp_dir().join("tm_cfg_cross_platform_test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let home = config::home_dir();
+        let expanded = config::resolve_source_root("{home}/.claude/projects", &tmp);
+        assert!(expanded.starts_with(&home));
+        assert!(expanded.to_string_lossy().contains(".claude"));
+
+        let win_style = config::resolve_source_root(r"{home}\.codex\sessions", &tmp);
+        assert!(win_style.starts_with(&home));
+        #[cfg(not(target_os = "windows"))]
+        assert!(!win_style.to_string_lossy().contains('\\'));
+
+        let def_cfg = config::default_config_json();
+        let sources = def_cfg.get("sources").and_then(|x| x.as_array()).expect("sources array");
+        assert!(sources.len() >= 8);
+        let fallback_dir = token_monitor_core::default_user_data_dir();
+        assert!(!fallback_dir.as_os_str().is_empty());
 
         let _ = fs::remove_dir_all(&tmp);
     }

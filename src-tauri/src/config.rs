@@ -219,6 +219,10 @@ pub fn resolve_source_root(template: &str, app_dir: &Path) -> PathBuf {
             break;
         }
     }
+    #[cfg(not(target_os = "windows"))]
+    {
+        expanded = expanded.replace('\\', "/");
+    }
     let p = PathBuf::from(&expanded);
     if p.is_absolute() {
         p
@@ -228,6 +232,16 @@ pub fn resolve_source_root(template: &str, app_dir: &Path) -> PathBuf {
 }
 
 pub fn default_config_json() -> Value {
+    let sep = if cfg!(target_os = "windows") { "\\" } else { "/" };
+    #[cfg(target_os = "macos")]
+    let vscode_global_storage = "{home}/Library/Application Support/Code/User/globalStorage";
+    #[cfg(target_os = "windows")]
+    let vscode_global_storage = "{home}\\AppData\\Roaming\\Code\\User\\globalStorage";
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let vscode_global_storage = "{home}/.config/Code/User/globalStorage";
+
+    let p = |parts: &[&str]| parts.join(sep);
+
     json!({
         "version": 1,
         "usdToCny": 7.1,
@@ -252,14 +266,14 @@ pub fn default_config_json() -> Value {
         "pricingVersion": "v4.0 默认阶梯基线费率",
         "primaryGroupId": "kimi",
         "sources": [
-            { "id": "kimi-code", "tool": "Kimi Code", "root": "{home}\\.kimi-code\\sessions", "filter": "wire.jsonl", "parser": "kimi-code", "enabled": true, "optional": true, "useProjectIndex": true },
-            { "id": "claude-code", "tool": "Claude Code", "root": "{home}\\.claude\\projects", "filter": "*.jsonl", "parser": "claude-jsonl", "enabled": true, "optional": true, "useProjectIndex": false },
-            { "id": "codex", "tool": "Codex", "root": "{home}\\.codex\\sessions", "filter": "*.jsonl", "parser": "codex-jsonl", "enabled": true, "optional": true, "useProjectIndex": false },
-            { "id": "antigravity", "tool": "Antigravity", "root": "{home}\\.gemini\\antigravity\\brain", "filter": "transcript.jsonl", "parser": "antigravity-jsonl", "enabled": true, "optional": true, "useProjectIndex": false },
-            { "id": "opencode", "tool": "OpenCode", "root": "{home}\\.local\\share\\opencode\\storage\\message", "filter": "*.json", "parser": "generic-json", "enabled": true, "optional": true, "useProjectIndex": false },
-            { "id": "gemini-cli", "tool": "Gemini CLI", "root": "{home}\\.gemini\\tmp", "filter": "*.json", "parser": "generic-json", "enabled": true, "optional": true, "useProjectIndex": false },
-            { "id": "cline", "tool": "Cline", "root": "{home}\\AppData\\Roaming\\Code\\User\\globalStorage\\saoudrizwan.claude-dev\\tasks", "filter": "ui_messages.json", "parser": "cline-json", "enabled": true, "optional": true, "useProjectIndex": false },
-            { "id": "roo-code", "tool": "Roo Code", "root": "{home}\\AppData\\Roaming\\Code\\User\\globalStorage\\rooveterinaryinc.roo-cline\\tasks", "filter": "ui_messages.json", "parser": "cline-json", "enabled": true, "optional": true, "useProjectIndex": false }
+            { "id": "kimi-code", "tool": "Kimi Code", "root": p(&["{home}", ".kimi-code", "sessions"]), "filter": "wire.jsonl", "parser": "kimi-code", "enabled": true, "optional": true, "useProjectIndex": true },
+            { "id": "claude-code", "tool": "Claude Code", "root": p(&["{home}", ".claude", "projects"]), "filter": "*.jsonl", "parser": "claude-jsonl", "enabled": true, "optional": true, "useProjectIndex": false },
+            { "id": "codex", "tool": "Codex", "root": p(&["{home}", ".codex", "sessions"]), "filter": "*.jsonl", "parser": "codex-jsonl", "enabled": true, "optional": true, "useProjectIndex": false },
+            { "id": "antigravity", "tool": "Antigravity", "root": p(&["{home}", ".gemini", "antigravity", "brain"]), "filter": "transcript.jsonl", "parser": "antigravity-jsonl", "enabled": true, "optional": true, "useProjectIndex": false },
+            { "id": "opencode", "tool": "OpenCode", "root": p(&["{home}", ".local", "share", "opencode", "storage", "message"]), "filter": "*.json", "parser": "generic-json", "enabled": true, "optional": true, "useProjectIndex": false },
+            { "id": "gemini-cli", "tool": "Gemini CLI", "root": p(&["{home}", ".gemini", "tmp"]), "filter": "*.json", "parser": "generic-json", "enabled": true, "optional": true, "useProjectIndex": false },
+            { "id": "cline", "tool": "Cline", "root": p(&[vscode_global_storage, "saoudrizwan.claude-dev", "tasks"]), "filter": "ui_messages.json", "parser": "cline-json", "enabled": true, "optional": true, "useProjectIndex": false },
+            { "id": "roo-code", "tool": "Roo Code", "root": p(&[vscode_global_storage, "rooveterinaryinc.roo-cline", "tasks"]), "filter": "ui_messages.json", "parser": "cline-json", "enabled": true, "optional": true, "useProjectIndex": false }
         ],
         "groups": [
             {

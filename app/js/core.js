@@ -6,7 +6,7 @@ export const callbacks = {
   openQuickClassifyDrawer: async () => {},
 };
 
-const UI_VERSION = '5.2.0';
+const UI_VERSION = '5.3.0';
 const VIEW_TITLES = {
   overview: '概览',
   activity: '热力图与趋势',
