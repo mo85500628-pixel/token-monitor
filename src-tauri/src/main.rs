@@ -5613,6 +5613,7 @@ mod tests {
             retention_hours: 48,
             skip_source_code: true,
             large_code_min_bytes: 24_576,
+            ..Default::default()
         };
 
         // 1. Verbose build log (>10KB) with error line in middle
@@ -6517,6 +6518,386 @@ mod tests {
         gw.stop();
         let _ = done_tx.send(());
         let _ = srv.join();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_v53_reread_rate_secret_redaction_and_storage_quota() {
+        let tmp = std::env::temp_dir().join(format!("tm-v53-sec-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let off_dir = finops_shield::offload_dir(&tmp);
+        let mut cfg = finops_shield::OffloadConfig::default();
+        cfg.redact_secrets = true;
+        cfg.max_storage_mb = 200;
+
+        let mut lines = vec![
+            "INFO starting deploy".to_string(),
+            "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9_secret_token_value".to_string(),
+            "OPENAI_API_KEY=sk-proj1234567890abcdefghijklmnop".to_string(),
+            "GH_TOKEN=ghp_1234567890abcdefghijklmnop".to_string(),
+            "ERROR: db connection failed password=super_secret_db_pass".to_string(),
+            "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA12345\n-----END RSA PRIVATE KEY-----".to_string(),
+        ];
+        for i in 0..180 {
+            lines.push(format!("INFO build line {i:03} ok verbose_output_padding_padding_padding"));
+        }
+        let secret_log = lines.join("\n");
+
+        let mut replay = finops_shield::OffloadReplayStore::default();
+        let mut b1 = json!({
+            "model": "kimi-k3",
+            "messages": [
+                {"role": "user", "content": "deploy"},
+                {"role": "tool", "content": secret_log.clone()}
+            ]
+        });
+        let r1 = finops_shield::apply_local_offload(&mut b1, "openai", &cfg, &off_dir, &mut replay);
+        assert_eq!(r1.offloaded_count, 1);
+        let summary = b1["messages"][1]["content"].as_str().unwrap();
+        assert!(!summary.contains("sk-proj1234567890"));
+        assert!(!summary.contains("super_secret_db_pass"));
+        assert!(!summary.contains("eyJhbGciOiJIUzI1NiIs"));
+        assert!(!summary.contains("ghp_1234567890"));
+        assert!(!summary.contains("MIIEowIBAAKCAQEA12345"));
+        assert!(summary.contains("[REDACTED"));
+
+        // Verify raw file on disk is ALSO redacted
+        assert_eq!(r1.saved_files.len(), 1);
+        let disk_txt = fs::read_to_string(&r1.saved_files[0]).unwrap();
+        assert!(!disk_txt.contains("sk-proj1234567890"));
+        assert!(!disk_txt.contains("super_secret_db_pass"));
+        assert!(!disk_txt.contains("MIIEowIBAAKCAQEA12345"));
+
+        // Turn 2 with unredacted original in history STILL hits replay via original raw_hash!
+        let mut b2 = json!({
+            "model": "kimi-k3",
+            "messages": [
+                {"role": "user", "content": "deploy"},
+                {"role": "tool", "content": secret_log},
+                {"role": "assistant", "content": "saw redacted error"},
+                {"role": "user", "content": "next"}
+            ]
+        });
+        let r2 = finops_shield::apply_local_offload(&mut b2, "openai", &cfg, &off_dir, &mut replay);
+        assert_eq!(r2.replayed_count, 1);
+        assert_eq!(b2["messages"][1]["content"].as_str().unwrap(), summary);
+
+        // Verify re-read detection (OpenAI + Anthropic)
+        let oai_reread = json!({
+            "messages": [
+                {"role": "assistant", "tool_calls": [
+                    {"id": "call_rr_1", "function": {"name": "read_file", "arguments": "{\"path\":\"data/offload/offload-1234567890abcdef.txt\"}"}},
+                    {"id": "call_ok_1", "function": {"name": "read_file", "arguments": "{\"path\":\"src/main.rs\"}"}}
+                ]}
+            ]
+        });
+        assert_eq!(finops_shield::detect_offload_reread_call_ids(&oai_reread, "openai"), vec!["call_rr_1"]);
+
+        // Verify storage quota evicts oldest raw file first while keeping `.summary.txt` & `replay-index.json`
+        let old_raw = off_dir.join("offload-0000000000000001.txt");
+        let big_buf = vec![b'x'; 2 * 1024 * 1024];
+        fs::write(&old_raw, &big_buf).unwrap();
+        let mut cfg_small = cfg.clone();
+        cfg_small.max_storage_mb = 1;
+        let big_new = (0..220).map(|i| format!("INFO new log line {i} padding_padding_padding_padding")).collect::<Vec<_>>().join("\n");
+        let mut b3 = json!({
+            "model": "kimi-k3",
+            "messages": [
+                {"role": "user", "content": "new"},
+                {"role": "tool", "content": big_new}
+            ]
+        });
+        let _ = finops_shield::apply_local_offload(&mut b3, "openai", &cfg_small, &off_dir, &mut replay);
+        assert!(!old_raw.exists(), "Old oversized raw file must be evicted by storage quota");
+        assert!(off_dir.join("replay-index.json").is_file(), "replay-index.json must be preserved");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_v53_tool_context_source_detection_git_diff_and_responses_api() {
+        let tmp = std::env::temp_dir().join(format!("tm-v53-ctx-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let off_dir = finops_shield::offload_dir(&tmp);
+        let cfg = finops_shield::OffloadConfig::default();
+        let mut replay = finops_shield::OffloadReplayStore::default();
+
+        // Go source code read via Read tool MUST be skipped (<24KB)
+        let go_src = (0..120)
+            .map(|i| format!("func handler{i}() error {{\n\treturn nil // padding padding padding\n}}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(go_src.len() > 3072 && go_src.len() < 24576);
+
+        // Bash output containing `let`/`const` text MUST still be compressed as CommandLog
+        let bash_log = (0..140)
+            .map(|i| if i == 50 { "let retry = 3".to_string() } else if i == 51 { "const mode = fast".to_string() } else if i == 52 { "let ok = true".to_string() } else { format!("INFO step {i:03} done padding_padding_padding_padding") })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let mut body = json!({
+            "model": "kimi-k3",
+            "messages": [
+                {"role": "user", "content": "check"},
+                {"role": "assistant", "tool_calls": [
+                    {"id": "t_go", "function": {"name": "read_file", "arguments": "{\"path\":\"pkg/server.go\"}"}},
+                    {"id": "t_sh", "function": {"name": "bash", "arguments": "{\"command\":\"cargo test\"}"}}
+                ]},
+                {"role": "tool", "tool_call_id": "t_go", "content": go_src.clone()},
+                {"role": "tool", "tool_call_id": "t_sh", "content": bash_log}
+            ]
+        });
+        let res = finops_shield::apply_local_offload(&mut body, "openai", &cfg, &off_dir, &mut replay);
+        assert_eq!(body["messages"][2]["content"].as_str().unwrap(), go_src, "Go Read output must stay untouched");
+        assert!(body["messages"][3]["content"].as_str().unwrap().contains("[Token Monitor Offload:"), "Bash output must offload");
+        assert!(!res.details.is_empty());
+
+        // Git diff compactor keeps headers & @@ hunk markers
+        let mut diff_lines = vec![
+            "diff --git a/src/app.rs b/src/app.rs".to_string(),
+            "--- a/src/app.rs".to_string(),
+            "+++ b/src/app.rs".to_string(),
+            "@@ -1,200 +1,200 @@".to_string(),
+        ];
+        for i in 0..160 {
+            diff_lines.push(format!("+let line_{i} = \"added diff line payload padding padding padding\";"));
+        }
+        let mut diff_body = json!({
+            "model": "kimi-k3",
+            "messages": [
+                {"role": "user", "content": "review diff"},
+                {"role": "tool", "content": diff_lines.join("\n")}
+            ]
+        });
+        let rd = finops_shield::apply_local_offload(&mut diff_body, "openai", &cfg, &off_dir, &mut replay);
+        assert_eq!(rd.offloaded_count, 1);
+        let diff_out = diff_body["messages"][1]["content"].as_str().unwrap();
+        assert!(diff_out.contains("[Git Diff Summary:"));
+        assert!(diff_out.contains("diff --git a/src/app.rs b/src/app.rs"));
+        assert!(diff_out.contains("@@ -1,200 +1,200 @@"));
+
+        // Codex `/v1/responses` `input[]` function_call_output offload
+        let resp_log = (0..180).map(|i| format!("INFO codex step {i:03} ok padding_padding_padding")).collect::<Vec<_>>().join("\n");
+        let mut codex_body = json!({
+            "model": "gpt-6.1-terra",
+            "input": [
+                {"role": "user", "content": "run tests"},
+                {"type": "function_call", "call_id": "fc_1", "name": "bash", "arguments": "{\"command\":\"npm test\"}"},
+                {"type": "function_call_output", "call_id": "fc_1", "output": resp_log}
+            ]
+        });
+        let rc = finops_shield::apply_local_offload(&mut codex_body, "openai", &cfg, &off_dir, &mut replay);
+        assert_eq!(rc.offloaded_count, 1);
+        assert!(codex_body["input"][2]["output"].as_str().unwrap().contains("[Token Monitor Offload:"));
+
+        // Weighted token estimator: Chinese has higher token density per byte than ASCII
+        let en = "a".repeat(380);
+        let zh = "中".repeat(127); // ~381 UTF-8 bytes
+        assert!(finops_shield::estimate_tokens_weighted(&zh) > finops_shield::estimate_tokens_weighted(&en));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_v53_anthropic_cache_control_drift_location_and_layer3_guard() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        // 1. Layer-3 anti-false-positive guard
+        let aux_cfg = finops_shield::AuxRoutingConfig {
+            enabled: true,
+            target_model: "deepseek-v4.1-flash-1214-free".into(),
+            ..Default::default()
+        };
+        assert!(!finops_shield::matches_aux_intent(
+            &json!({"messages":[{"role":"user","content":"解释一下这个死锁为什么发生？"}]}),
+            &aux_cfg, 20, false
+        ), "Technical deadlock question must NEVER downgrade");
+        assert!(finops_shield::matches_aux_intent(
+            &json!({"messages":[{"role":"user","content":"请帮我写一段 git commit message: fix cache"}]}),
+            &aux_cfg, 40, false
+        ));
+        assert!(finops_shield::matches_aux_intent(
+            &json!({"messages":[{"role":"user","content":"翻译成英文：你好世界"}]}),
+            &aux_cfg, 12, false
+        ));
+
+        // 2. End-to-end Anthropic `/v1/messages` breakpoint injection, re-read detection & exact drift location
+        let tmp = std::env::temp_dir().join(format!("tm-v53-anth-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let cap_bg = captured.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up_port = listener.local_addr().unwrap().port();
+        let srv = std::thread::spawn(move || {
+            let mut keep_alive = Vec::new();
+            for conn in listener.incoming().take(2) {
+                let Ok(mut s) = conn else { break };
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut expected_total: Option<usize> = None;
+                while let Ok(n) = s.read(&mut chunk) {
+                    if n == 0 { break; }
+                    raw.extend_from_slice(&chunk[..n]);
+                    if expected_total.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let hdr = String::from_utf8_lossy(&raw[..pos]);
+                            let cl = hdr.lines().find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                if k.trim().eq_ignore_ascii_case("content-length") { v.trim().parse::<usize>().ok() } else { None }
+                            }).unwrap_or(0);
+                            expected_total = Some(pos + 4 + cl);
+                        }
+                    }
+                    if let Some(tot) = expected_total { if raw.len() >= tot { break; } }
+                }
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    if let Ok(v) = serde_json::from_slice::<Value>(&raw[pos + 4..]) {
+                        cap_bg.lock().unwrap().push(v);
+                    }
+                }
+                let body = json!({
+                    "id": "msg_1",
+                    "model": "claude-sonnet-4",
+                    "content": [{"type": "text", "text": "ok"}],
+                    "usage": {"input_tokens": 200, "output_tokens": 20, "cache_read_input_tokens": 100}
+                }).to_string();
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = s.write_all(resp.as_bytes());
+                let _ = s.flush();
+                keep_alive.push(s);
+            }
+            let _ = done_rx.recv_timeout(std::time::Duration::from_secs(3));
+        });
+
+        let gw_port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let gw = gateway::GatewayHandle::new(tmp.clone(), None);
+        gw.save_config(gateway::GatewayConfig {
+            auto_start: false,
+            host: "127.0.0.1".into(),
+            port: gw_port,
+            upstreams: vec![gateway::GatewayUpstream {
+                id: "up-anth".into(),
+                name: "Mock-Anthropic".into(),
+                protocol: "anthropic".into(),
+                base_url: format!("http://127.0.0.1:{up_port}"),
+                api_key: String::new(),
+                api_key_enc: String::new(),
+                model_match: String::new(),
+                priority: 1,
+                enabled: true,
+            }],
+            circuit_breaker: gateway::CircuitBreakerConfig { enabled: false, ..Default::default() },
+            auto_routing: gateway::AutoRoutingConfig::default(),
+            shield: finops_shield::FinOpsShieldConfig::default(),
+        }).unwrap();
+
+        let addr = gw.start().unwrap();
+        let agent = ureq::AgentBuilder::new().try_proxy_from_env(false).build();
+        let long_sys = "You are a senior Rust engineer. ".repeat(16);
+        let url = format!("http://{addr}/v1/messages");
+
+        let _ = agent.post(&url).set("X-TM-Session", "sess-anth").send_json(&json!({
+            "model": "claude-sonnet-4",
+            "system": long_sys,
+            "tools": [
+                {"name": "z_tool", "input_schema": {"type": "object"}},
+                {"name": "a_tool", "input_schema": {"type": "object"}}
+            ],
+            "messages": [
+                {"role": "user", "content": "step 1"},
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "tu_reread_1", "name": "Read", "input": {"file_path": "data/offload/offload-deadbeef12345678.txt"}}]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu_reread_1", "content": "ok"}]},
+                {"role": "assistant", "content": "done 1"}
+            ]
+        })).unwrap();
+
+        // Turn 2 mutates message #0 to trigger exact `history_mutated(msg#0,...)` location
+        let _ = agent.post(&url).set("X-TM-Session", "sess-anth").send_json(&json!({
+            "model": "claude-sonnet-4",
+            "system": long_sys,
+            "tools": [
+                {"name": "a_tool", "input_schema": {"type": "object"}},
+                {"name": "z_tool", "input_schema": {"type": "object"}}
+            ],
+            "messages": [
+                {"role": "user", "content": "STEP 1 MUTATED"},
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "tu_reread_1", "name": "Read", "input": {"file_path": "data/offload/offload-deadbeef12345678.txt"}}]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu_reread_1", "content": "ok"}]},
+                {"role": "assistant", "content": "done 1"},
+                {"role": "user", "content": "step 2"}
+            ]
+        })).unwrap();
+
+        let caps = captured.lock().unwrap();
+        assert_eq!(caps.len(), 2);
+        assert_eq!(caps[0]["tools"][0]["name"].as_str(), Some("a_tool"));
+        assert_eq!(caps[0]["system"][0]["cache_control"]["type"].as_str(), Some("ephemeral"));
+        assert_eq!(caps[0]["messages"][1]["content"][0]["cache_control"]["type"].as_str(), Some("ephemeral"));
+
+        let st = gw.status_json();
+        assert_eq!(st.pointer("/metrics/offloadReReadCount").and_then(|x| x.as_u64()), Some(1));
+        assert_eq!(st.pointer("/metrics/toolsStabilizedCount").and_then(|x| x.as_u64()), Some(1));
+        assert!(st.pointer("/metrics/anthropicBreakpointsCount").and_then(|x| x.as_u64()).unwrap_or(0) >= 2);
+        assert_eq!(st.pointer("/metrics/driftHistoryCount").and_then(|x| x.as_u64()), Some(1));
+        let reason = st["recentEvents"][0]["cacheDriftReason"].as_str().unwrap_or("");
+        assert!(reason.starts_with("history_mutated(msg#0,"), "Expected exact msg#0 drift location, got {reason}");
+
+        gw.stop();
+        let _ = done_tx.send(());
+        let _ = srv.join();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_v53_gateway_startup_today_hydration_and_session_bounds() {
+        let tmp = std::env::temp_dir().join(format!("tm-v53-hydrate-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("data")).unwrap();
+
+        let now_ms = chrono::Local::now().timestamp_millis();
+        let yest_ms = now_ms - 86_400_000;
+        let mk_ev = |id: &str, ts: i64, cost: f64| {
+            json!({
+                "id": id,
+                "timestampMs": ts,
+                "tool": "FinOps Gateway",
+                "protocol": "openai",
+                "upstream": "Devsail",
+                "model": "kimi-k3",
+                "routedFrom": "",
+                "session": "sess-h",
+                "project": "",
+                "status": 200,
+                "ttftMs": 500,
+                "latencyMs": 1200,
+                "tps": 80.0,
+                "inputTokens": 1000,
+                "outputTokens": 100,
+                "cacheReadTokens": 0,
+                "cacheWriteTokens": 0,
+                "reasoningTokens": 0,
+                "costCny": cost,
+                "failoverUsed": false,
+                "blocked": false,
+                "blockReason": ""
+            })
+        };
+        let log_path = tmp.join("data").join("gateway-events.jsonl");
+        fs::write(
+            &log_path,
+            format!("{}\n{}\n", mk_ev("y1", yest_ms, 99.0), mk_ev("t1", now_ms, 1.25)),
+        ).unwrap();
+
+        let gw = gateway::GatewayHandle::new(tmp.clone(), None);
+        let st = gw.status_json();
+        assert_eq!(st.pointer("/metrics/totalRequests").and_then(|x| x.as_u64()), Some(1));
+        assert_eq!(st.pointer("/metrics/totalCostCny").and_then(|x| x.as_f64()), Some(1.25));
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }

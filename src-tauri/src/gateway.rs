@@ -1,8 +1,8 @@
 use crate::alerts::AlertDispatcher;
 use crate::config::{write_json_atomic, MonitorConfig};
 use crate::finops_shield::{
-    apply_cache_guard, apply_local_offload, derive_session_id, matches_aux_intent, offload_dir,
-    FinOpsShieldConfig, OffloadReplayStore, SessionPrefixState,
+    apply_cache_guard, apply_local_offload, derive_session_id, detect_offload_reread_call_ids,
+    matches_aux_intent, offload_dir, FinOpsShieldConfig, OffloadReplayStore, SessionPrefixState,
 };
 use crate::platform::{protect_secret, unprotect_secret};
 use crate::pricing::{calculate_pricing, get_record_group, round2};
@@ -10,7 +10,7 @@ use chrono::{Local, TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -222,6 +222,14 @@ pub struct GatewayEvent {
     #[serde(default)]
     pub offload_replayed_count: u32,
     #[serde(default)]
+    pub offload_reread_count: u32,
+    #[serde(default)]
+    pub tools_checked: bool,
+    #[serde(default)]
+    pub tools_stabilized: bool,
+    #[serde(default)]
+    pub offload_details: Vec<String>,
+    #[serde(default)]
     pub cache_drift_detected: bool,
     #[serde(default)]
     pub cache_drift_reason: String,
@@ -240,6 +248,10 @@ struct ChannelModelStats {
     total_cost_cny: f64,
 }
 
+const SESSION_TRACK_MAX: usize = 2000;
+const GATEWAY_LOG_MAX_BYTES: u64 = 20 * 1024 * 1024;
+const SEEN_REREAD_MAX: usize = 2048;
+
 #[derive(Default)]
 struct GatewayRuntimeState {
     total_requests: u64,
@@ -251,6 +263,7 @@ struct GatewayRuntimeState {
     estimated_savings_cny: f64,
     offload_count: u64,
     offload_replayed_count: u64,
+    offload_reread_count: u64,
     offload_tokens_saved: i64,
     offload_fresh_tokens_saved: i64,
     offload_replay_tokens_saved: i64,
@@ -258,7 +271,15 @@ struct GatewayRuntimeState {
     offload_fresh_savings_cny: f64,
     offload_replay_savings_cny: f64,
     cache_stabilized_count: u64,
+    tools_checked_count: u64,
+    tools_stabilized_count: u64,
+    anthropic_breakpoints_count: u64,
     cache_drift_count: u64,
+    drift_system_count: u64,
+    drift_tools_count: u64,
+    drift_history_count: u64,
+    seen_reread_call_ids: HashSet<String>,
+    seen_reread_order: VecDeque<String>,
     prefix_tracker: HashMap<String, SessionPrefixState>,
     error_429_5xx_count: u64,
     total_cost_cny: f64,
@@ -269,6 +290,31 @@ struct GatewayRuntimeState {
     ttft_samples: VecDeque<u64>,
     tps_samples: VecDeque<f64>,
     channel_model_stats: HashMap<(String, String), ChannelModelStats>,
+}
+
+fn hydrate_today_state(app_dir: &Path) -> GatewayRuntimeState {
+    let mut st = GatewayRuntimeState::default();
+    let log_path = app_dir.join("data").join("gateway-events.jsonl");
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    if let Ok(content) = fs::read_to_string(&log_path) {
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(ev) = serde_json::from_str::<GatewayEvent>(trimmed) {
+                let ev_day = Local
+                    .timestamp_millis_opt(ev.timestamp_ms)
+                    .single()
+                    .map(|dt| dt.format("%Y-%m-%d").to_string())
+                    .unwrap_or_default();
+                if ev_day == today {
+                    apply_event_to_state(&mut st, &ev, &ev_day);
+                }
+            }
+        }
+    }
+    st
 }
 
 pub struct GatewayHandle {
@@ -286,6 +332,7 @@ impl GatewayHandle {
     pub fn new(app_dir: PathBuf, mon_cfg: Option<MonitorConfig>) -> Self {
         let gw_cfg = load_gateway_config(&app_dir);
         let replay = OffloadReplayStore::load(&offload_dir(&app_dir));
+        let initial_state = hydrate_today_state(&app_dir);
         Self {
             app_dir,
             running: Arc::new(AtomicBool::new(false)),
@@ -293,7 +340,7 @@ impl GatewayHandle {
             monitor_cfg: Arc::new(Mutex::new(mon_cfg)),
             alerts: Arc::new(Mutex::new(None)),
             replay_store: Arc::new(Mutex::new(replay)),
-            state: Arc::new(Mutex::new(GatewayRuntimeState::default())),
+            state: Arc::new(Mutex::new(initial_state)),
             bound_addr: Arc::new(Mutex::new(String::new())),
         }
     }
@@ -786,6 +833,11 @@ fn build_status_json(
     let offload_fresh_sav = round2(st.offload_fresh_savings_cny);
     let offload_replay_sav = round2(st.offload_replay_savings_cny);
     let combined_savings = round2(est_savings + offload_sav);
+    let reread_rate_pct = if st.offload_count > 0 {
+        ((st.offload_reread_count as f64 / st.offload_count as f64) * 1000.0).round() / 10.0
+    } else {
+        0.0
+    };
 
     json!({
         "running": running,
@@ -806,6 +858,8 @@ fn build_status_json(
             "estimatedSavingsCny": est_savings,
             "offloadCount": st.offload_count,
             "offloadReplayedCount": st.offload_replayed_count,
+            "offloadReReadCount": st.offload_reread_count,
+            "offloadReReadRatePct": reread_rate_pct,
             "offloadTokensSaved": st.offload_tokens_saved,
             "offloadFreshTokensSaved": st.offload_fresh_tokens_saved,
             "offloadReplayTokensSaved": st.offload_replay_tokens_saved,
@@ -813,7 +867,13 @@ fn build_status_json(
             "offloadFreshSavingsCny": offload_fresh_sav,
             "offloadReplaySavingsCny": offload_replay_sav,
             "cacheStabilizedCount": st.cache_stabilized_count,
+            "toolsCheckedCount": st.tools_checked_count,
+            "toolsStabilizedCount": st.tools_stabilized_count,
+            "anthropicBreakpointsCount": st.anthropic_breakpoints_count,
             "cacheDriftCount": st.cache_drift_count,
+            "driftSystemCount": st.drift_system_count,
+            "driftToolsCount": st.drift_tools_count,
+            "driftHistoryCount": st.drift_history_count,
             "totalCombinedSavingsCny": combined_savings,
             "error4295xxCount": st.error_429_5xx_count,
             "totalCostCny": round2(st.total_cost_cny),
@@ -1028,6 +1088,22 @@ fn extract_prompt_chars_and_tools(body: &Value) -> (usize, bool) {
                 }
             }
         }
+    } else if let Some(input_str) = body.get("input").and_then(|x| x.as_str()) {
+        total_chars += input_str.chars().count();
+    } else if let Some(items) = body.get("input").and_then(|x| x.as_array()) {
+        for it in items {
+            if let Some(s) = it.get("content").and_then(|x| x.as_str()) {
+                total_chars += s.chars().count();
+            } else if let Some(arr) = it.get("content").and_then(|x| x.as_array()) {
+                for sub in arr {
+                    if let Some(t) = sub.get("text").and_then(|x| x.as_str()) {
+                        total_chars += t.chars().count();
+                    }
+                }
+            } else if let Some(s) = it.get("output").and_then(|x| x.as_str()) {
+                total_chars += s.chars().count();
+            }
+        }
     }
     (total_chars, has_tools)
 }
@@ -1130,6 +1206,9 @@ fn apply_event_to_state(st: &mut GatewayRuntimeState, ev: &GatewayEvent, day: &s
     if ev.offload_replayed_count > 0 {
         st.offload_replayed_count += ev.offload_replayed_count as u64;
     }
+    if ev.offload_reread_count > 0 {
+        st.offload_reread_count += ev.offload_reread_count as u64;
+    }
     if ev.tokens_saved_offload > 0 {
         let has_split = ev.offload_fresh_tokens_saved > 0
             || ev.offload_replay_tokens_saved > 0
@@ -1157,17 +1236,45 @@ fn apply_event_to_state(st: &mut GatewayRuntimeState, ev: &GatewayEvent, day: &s
         st.offload_replay_savings_cny += r_cny;
         st.offload_savings_cny += ev.offload_savings_cny;
     }
+    if ev.tools_checked {
+        st.tools_checked_count += 1;
+    }
+    if ev.tools_stabilized {
+        st.tools_stabilized_count += 1;
+    }
     if ev.cache_breakpoints_injected > 0 {
         st.cache_stabilized_count += 1;
+        if ev.protocol.eq_ignore_ascii_case("anthropic") {
+            st.anthropic_breakpoints_count += ev.cache_breakpoints_injected as u64;
+        }
     }
     if ev.cache_drift_detected {
         st.cache_drift_count += 1;
+        if ev.cache_drift_reason.contains("system_prompt_changed") {
+            st.drift_system_count += 1;
+        }
+        if ev.cache_drift_reason.contains("tools_schema_changed") {
+            st.drift_tools_count += 1;
+        }
+        if ev.cache_drift_reason.contains("history_mutated") {
+            st.drift_history_count += 1;
+        }
     }
     if ev.status == 429 || ev.status >= 500 {
         st.error_429_5xx_count += 1;
     }
     st.total_cost_cny += ev.cost_cny;
+    if st.session_cost_cny.len() >= SESSION_TRACK_MAX && !st.session_cost_cny.contains_key(&ev.session) {
+        if let Some(k) = st.session_cost_cny.keys().next().cloned() {
+            st.session_cost_cny.remove(&k);
+        }
+    }
     *st.session_cost_cny.entry(ev.session.clone()).or_insert(0.0) += ev.cost_cny;
+    if st.daily_cost_cny.len() >= 90 && !st.daily_cost_cny.contains_key(day) {
+        if let Some(oldest_day) = st.daily_cost_cny.keys().min().cloned() {
+            st.daily_cost_cny.remove(&oldest_day);
+        }
+    }
     *st.daily_cost_cny.entry(day.to_string()).or_insert(0.0) += ev.cost_cny;
     if ev.ttft_ms > 0 && !ev.blocked {
         st.ttft_samples.push_back(ev.ttft_ms);
@@ -1224,6 +1331,13 @@ fn record_event_and_persist(
     if !ev.blocked && (ev.input_tokens > 0 || ev.output_tokens > 0 || ev.cache_read_tokens > 0) {
         if let Some(parent) = log_path.parent() {
             let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(meta) = fs::metadata(log_path) {
+            if meta.len() >= GATEWAY_LOG_MAX_BYTES {
+                let rotated = log_path.with_file_name("gateway-events.1.jsonl");
+                let _ = fs::remove_file(&rotated);
+                let _ = fs::rename(log_path, &rotated);
+            }
         }
         if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path) {
             if let Ok(line) = serde_json::to_string(&ev) {
@@ -1342,6 +1456,8 @@ fn handle_connection(
                     "estimatedSavingsCny": est_sav,
                     "offloadCount": s.offload_count,
                     "offloadReplayedCount": s.offload_replayed_count,
+                    "offloadReReadCount": s.offload_reread_count,
+                    "offloadReReadRatePct": if s.offload_count > 0 { ((s.offload_reread_count as f64 / s.offload_count as f64) * 1000.0).round() / 10.0 } else { 0.0 },
                     "offloadTokensSaved": s.offload_tokens_saved,
                     "offloadFreshTokensSaved": s.offload_fresh_tokens_saved,
                     "offloadReplayTokensSaved": s.offload_replay_tokens_saved,
@@ -1349,7 +1465,13 @@ fn handle_connection(
                     "offloadFreshSavingsCny": round2(s.offload_fresh_savings_cny),
                     "offloadReplaySavingsCny": round2(s.offload_replay_savings_cny),
                     "cacheStabilizedCount": s.cache_stabilized_count,
+                    "toolsCheckedCount": s.tools_checked_count,
+                    "toolsStabilizedCount": s.tools_stabilized_count,
+                    "anthropicBreakpointsCount": s.anthropic_breakpoints_count,
                     "cacheDriftCount": s.cache_drift_count,
+                    "driftSystemCount": s.drift_system_count,
+                    "driftToolsCount": s.drift_tools_count,
+                    "driftHistoryCount": s.drift_history_count,
                     "totalCombinedSavingsCny": round2(est_sav + off_sav),
                     "totalCostCny": round2(s.total_cost_cny),
                 })
@@ -1442,6 +1564,18 @@ fn handle_connection(
                 }
             }
             if block_reason.is_empty() && cb.max_repeat_requests > 0 {
+                if st.recent_fingerprints.len() >= SESSION_TRACK_MAX
+                    && !st.recent_fingerprints.contains_key(&session)
+                {
+                    st.recent_fingerprints.retain(|_, v| {
+                        v.back().map(|(ts, _)| now_ms - *ts <= 60_000).unwrap_or(false)
+                    });
+                    if st.recent_fingerprints.len() >= SESSION_TRACK_MAX {
+                        if let Some(k) = st.recent_fingerprints.keys().next().cloned() {
+                            st.recent_fingerprints.remove(&k);
+                        }
+                    }
+                }
                 let q = st.recent_fingerprints.entry(session.clone()).or_default();
                 while let Some((ts, _)) = q.front() {
                     if now_ms - *ts > 60_000 {
@@ -1507,6 +1641,10 @@ fn handle_connection(
                 offload_fresh_savings_cny: 0.0,
                 offload_replay_savings_cny: 0.0,
                 offload_replayed_count: 0,
+                offload_reread_count: 0,
+                tools_checked: false,
+                tools_stabilized: false,
+                offload_details: Vec::new(),
                 cache_drift_detected: false,
                 cache_drift_reason: String::new(),
                 cache_breakpoints_injected: 0,
@@ -1547,6 +1685,10 @@ fn handle_connection(
     let mut offload_fresh_tokens_saved = 0i64;
     let mut offload_replay_tokens_saved = 0i64;
     let mut offload_replayed_count = 0u32;
+    let mut offload_reread_count = 0u32;
+    let mut offload_details: Vec<String> = Vec::new();
+    let mut tools_checked = false;
+    let mut tools_stabilized = false;
     let mut cache_drift_detected = false;
     let mut cache_drift_reason = String::new();
     let mut cache_breakpoints_injected = 0u32;
@@ -1554,6 +1696,25 @@ fn handle_connection(
 
     if req.method == "POST" {
         if let Some(ref mut bj) = body_json {
+            // Re-read detection: count unique assistant tool_calls referencing `data/offload/offload-*.txt`
+            let reread_ids = detect_offload_reread_call_ids(bj, &protocol);
+            if !reread_ids.is_empty() {
+                if let Ok(mut st) = state.lock() {
+                    for cid in reread_ids {
+                        let key = format!("{session}|{cid}");
+                        if st.seen_reread_call_ids.insert(key.clone()) {
+                            offload_reread_count += 1;
+                            st.seen_reread_order.push_back(key);
+                            while st.seen_reread_order.len() > SEEN_REREAD_MAX {
+                                if let Some(old) = st.seen_reread_order.pop_front() {
+                                    st.seen_reread_call_ids.remove(&old);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Layer 2 FIRST: Deterministic Multi-Turn Local Offloading (replays prior summaries identically
             // so history prefix stays byte-stable; compresses trailing non-code tool outputs).
             let off_dir = offload_dir(&app_dir);
@@ -1562,6 +1723,7 @@ fn handle_connection(
             } else {
                 Default::default()
             };
+            offload_details = off_res.details;
             if off_res.offloaded_count > 0 || off_res.replayed_count > 0 {
                 body_dirty = true;
                 offload_tokens_saved = off_res.est_tokens_saved;
@@ -1579,6 +1741,8 @@ fn handle_connection(
             if cg_res.body_modified {
                 body_dirty = true;
             }
+            tools_checked = cg_res.tools_checked;
+            tools_stabilized = cg_res.tools_stabilized;
             if cg_res.tools_stabilized && cg_res.breakpoints_injected == 0 {
                 cache_breakpoints_injected = 1;
             } else {
@@ -1859,6 +2023,10 @@ fn handle_connection(
             offload_fresh_savings_cny: 0.0,
             offload_replay_savings_cny: 0.0,
             offload_replayed_count: 0,
+            offload_reread_count,
+            tools_checked,
+            tools_stabilized,
+            offload_details,
             cache_drift_detected,
             cache_drift_reason,
             cache_breakpoints_injected,
@@ -2039,6 +2207,10 @@ fn handle_connection(
         offload_fresh_savings_cny,
         offload_replay_savings_cny,
         offload_replayed_count,
+        offload_reread_count,
+        tools_checked,
+        tools_stabilized,
+        offload_details,
         cache_drift_detected,
         cache_drift_reason,
         cache_breakpoints_injected,

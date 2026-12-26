@@ -152,6 +152,8 @@ function collectGatewayConfigFromDom() {
         retentionHours: Number(document.getElementById('shOffloadTtl')?.value || 48),
         skipSourceCode: Boolean(document.getElementById('shOffloadSkipCode')?.checked ?? true),
         largeCodeMinBytes: Math.max(0, Number(document.getElementById('shOffloadLargeCodeBytes')?.value ?? 24576)),
+        redactSecrets: Boolean(document.getElementById('shOffloadRedactSecrets')?.checked ?? true),
+        maxStorageMb: Math.max(0, Number(document.getElementById('shOffloadMaxMb')?.value ?? 200)),
       },
       auxRouting: {
         enabled: Boolean(document.getElementById('shAuxEnabled')?.checked),
@@ -201,11 +203,13 @@ function renderGatewayStatus(st, hydrateForm = false) {
 
   const shKpi = document.getElementById('shieldKpiGrid');
   if (shKpi) {
+    const rereadPct = Number(m.offloadReReadRatePct ?? 0);
+    const rereadColor = rereadPct > 5 ? 'var(--orange)' : 'var(--green)';
     shKpi.innerHTML = `
       <div class="kpi"><div class="kpi-label">综合节省金额（缓存折算）</div><div class="kpi-val num" style="color:var(--green)">${fmtCny(m.totalCombinedSavingsCny ?? m.estimatedSavingsCny ?? 0)}</div><div class="kpi-sub">路由 ${fmtCny(m.estimatedSavingsCny || 0)} · 首次非缓存 ${fmtCny(m.offloadFreshSavingsCny || 0)} · 后续缓存价 ${fmtCny(m.offloadReplaySavingsCny || 0)}</div></div>
-      <div class="kpi"><div class="kpi-label">缓存保活优化 / 前缀漂移</div><div class="kpi-val num">${m.cacheStabilizedCount || 0} <span style="font-size:14px;color:${(m.cacheDriftCount || 0) > 0 ? 'var(--orange)' : 'var(--fg-tertiary)'}">/ ${m.cacheDriftCount || 0}</span></div><div class="kpi-sub">确定性排序 + Anthropic 断点保活</div></div>
-      <div class="kpi"><div class="kpi-label">原件落盘 / 多轮一致回放</div><div class="kpi-val num">${m.offloadCount || 0} <span style="font-size:14px;color:var(--green)">/ ${m.offloadReplayedCount || 0}</span></div><div class="kpi-sub">累计防膨胀 ${fmtNum(m.offloadTokensSaved || 0)} Tokens（首次 ${fmtNum(m.offloadFreshTokensSaved || 0)} + 回放 ${fmtNum(m.offloadReplayTokensSaved || 0)}）</div></div>
-      <div class="kpi"><div class="kpi-label">辅助意图分流 / 预算降级</div><div class="kpi-val num">${m.auxRoutedCount || 0} / ${m.budgetDowngradedCount || 0}</div><div class="kpi-sub">带工具主轮次自动锁死旗舰模型</div></div>
+      <div class="kpi"><div class="kpi-label">缓存保活 / 漂移定位</div><div class="kpi-val num">${m.toolsStabilizedCount || 0} / ${m.anthropicBreakpointsCount || 0} <span style="font-size:14px;color:${(m.cacheDriftCount || 0) > 0 ? 'var(--orange)' : 'var(--fg-tertiary)'}">/ ${m.cacheDriftCount || 0}</span></div><div class="kpi-sub">已检tools ${m.toolsCheckedCount || 0} · 漂移 sys:${m.driftSystemCount || 0} tools:${m.driftToolsCount || 0} hist:${m.driftHistoryCount || 0}</div></div>
+      <div class="kpi"><div class="kpi-label">原件落盘 / 回放 / 回读率</div><div class="kpi-val num">${m.offloadCount || 0} / ${m.offloadReplayedCount || 0} <span style="font-size:14px;color:${rereadColor}">· ${rereadPct}%</span></div><div class="kpi-sub">估算防膨胀 ${fmtNum(m.offloadTokensSaved || 0)} Tokens（首次 ${fmtNum(m.offloadFreshTokensSaved || 0)} + 回放 ${fmtNum(m.offloadReplayTokensSaved || 0)}）· 回读 ${m.offloadReReadCount || 0} 次</div></div>
+      <div class="kpi"><div class="kpi-label">辅助意图分流 / 预算降级</div><div class="kpi-val num">${m.auxRoutedCount || 0} / ${m.budgetDowngradedCount || 0}</div><div class="kpi-sub">带工具与技术追问自动锁死旗舰模型</div></div>
     `;
   }
 
@@ -260,6 +264,8 @@ function renderGatewayStatus(st, hydrateForm = false) {
     setVal('shOffloadTtl', ol.retentionHours ?? 48);
     setChk('shOffloadSkipCode', ol.skipSourceCode !== false);
     setVal('shOffloadLargeCodeBytes', ol.largeCodeMinBytes ?? 24576);
+    setChk('shOffloadRedactSecrets', ol.redactSecrets !== false);
+    setVal('shOffloadMaxMb', ol.maxStorageMb ?? 200);
     const ax = sh.auxRouting || {};
     setChk('shAuxEnabled', ax.enabled);
     setChk('shAuxLockTools', ax.lockFlagshipWhenToolsPresent !== false);
@@ -310,10 +316,14 @@ function renderGatewayStatus(st, hydrateForm = false) {
           : (ev.routeReason === 'aux_intent' ? '辅助分流' : '短指令降级');
         const saveTag = ev.savedCostCny > 0 ? ` <span style="color:var(--green);font-size:10.5px">省 ${fmtCny(ev.savedCostCny)}</span>` : '';
         const offloadTag = ev.tokensSavedOffload > 0 ? ` <span class="badge green" style="font-size:10px">落盘省 ${fmtNum(ev.tokensSavedOffload)}</span>` : '';
-        const driftTag = ev.cacheDriftDetected ? ` <span class="badge orange" style="font-size:10px" title="${esc(ev.cacheDriftReason || '')}">缓存漂移</span>` : '';
-        const modelHtml = ev.routedFrom
-          ? `<span class="mono">${esc(ev.model)}</span> <span class="badge" style="font-size:10px">${routeLabel} ← ${esc(ev.routedFrom)}</span>${saveTag}${offloadTag}${driftTag}`
-          : `<span class="mono">${esc(ev.model)}</span>${offloadTag}${driftTag}`;
+        const driftTag = ev.cacheDriftDetected ? ` <span class="badge orange" style="font-size:10px" title="${esc(ev.cacheDriftReason || '')}">漂移: ${esc(ev.cacheDriftReason || 'unknown')}</span>` : '';
+        const rereadTag = ev.offloadRereadCount > 0 ? ` <span class="badge orange" style="font-size:10px">回读 ${ev.offloadRereadCount}</span>` : '';
+        const detailHtml = Array.isArray(ev.offloadDetails) && ev.offloadDetails.length
+          ? `<details style="margin-top:3px;font-size:10.5px;color:var(--fg-tertiary)"><summary style="cursor:pointer">护盾明细 (${ev.offloadDetails.length})</summary><div class="mono" style="padding:3px 6px;background:rgba(0,0,0,.18);border-radius:4px;margin-top:2px">${ev.offloadDetails.map(d => esc(d)).join('<br>')}</div></details>`
+          : '';
+        const modelHtml = (ev.routedFrom
+          ? `<span class="mono">${esc(ev.model)}</span> <span class="badge" style="font-size:10px">${routeLabel} ← ${esc(ev.routedFrom)}</span>${saveTag}${offloadTag}${rereadTag}${driftTag}`
+          : `<span class="mono">${esc(ev.model)}</span>${offloadTag}${rereadTag}${driftTag}`) + detailHtml;
         const statusCls = ev.blocked ? 'red' : (ev.status >= 400 ? 'orange' : 'green');
         const note = ev.blocked
           ? `<span style="color:var(--red)">${esc(ev.blockReason)}</span>`
@@ -446,6 +456,14 @@ export function initGatewayAndPluginsUi() {
 
   document.getElementById('shAuxEnabled')?.addEventListener('change', updateAuxRoutingBadge);
   document.getElementById('shAuxTargetModel')?.addEventListener('input', updateAuxRoutingBadge);
+  document.getElementById('shOffloadMode')?.addEventListener('change', e => {
+    const mode = e.currentTarget.value;
+    const minEl = document.getElementById('shOffloadMinBytes');
+    if (!minEl) return;
+    if (mode === 'conservative') minEl.value = '8192';
+    else if (mode === 'balanced') minEl.value = '3072';
+    else if (mode === 'aggressive') minEl.value = '1536';
+  });
 
   document.getElementById('btnClearOffloads')?.addEventListener('click', async () => {
     const r = await api.gatewayClearOffloads();

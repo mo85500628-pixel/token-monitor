@@ -826,6 +826,8 @@
             <div class="setting-row"><div class="setting-label"><b>触发阈值 (字节) / 原件保留 (小时)</b><span>超长日志与大 JSON 数组自动落盘并保留报错上下文</span></div><div style="display:flex;gap:6px"><input type="number" min="1024" step="512" class="setting-input" id="shOffloadMinBytes" style="width:88px" value="3072"><input type="number" min="1" max="720" class="setting-input" id="shOffloadTtl" style="width:68px" value="48"></div></div>
             <div class="setting-row"><div class="setting-label"><b>保留完整原件至本机供 Agent 回查</b><span>内容寻址落盘，索引淘汰也可字节级一致恢复</span></div><input type="checkbox" id="shOffloadSaveFile" checked></div>
             <div class="setting-row"><div class="setting-label"><b>常规源码跳过 / 超大源码骨架阈值 (字节)</b><span>小于阈值原封不动；超大文件保留行号骨架与原件（0=永不压）</span></div><div style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="shOffloadSkipCode" checked><input type="number" min="0" step="4096" class="setting-input" id="shOffloadLargeCodeBytes" style="width:88px" value="24576" title="0 = 永不压缩源码"></div></div>
+            <div class="setting-row"><div class="setting-label"><b>落盘原件与摘要密钥脱敏</b><span>自动遮蔽 sk-/Bearer/ghp_/私钥/密码，避免明文落盘</span></div><input type="checkbox" id="shOffloadRedactSecrets" checked></div>
+            <div class="setting-row"><div class="setting-label"><b>落盘总容量上限 (MB)</b><span>0 = 不限；超限优先按最旧淘汰大原件</span></div><input type="number" min="0" step="50" class="setting-input" id="shOffloadMaxMb" style="width:88px" value="200"></div>
             <div class="setting-row">
               <div class="setting-label"><b>本地落盘目录占用</b><span id="shOffloadDirHint" class="mono">data/offload</span></div>
               <button class="btn ghost" id="btnClearOffloads" type="button" style="height:28px;font-size:12px">清空暂存原件</button>

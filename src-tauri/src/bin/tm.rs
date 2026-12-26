@@ -469,6 +469,8 @@ fn main() {
                     "metrics": {
                         "offloadCount": st.pointer("/metrics/offloadCount").cloned().unwrap_or(json!(0)),
                         "offloadReplayedCount": st.pointer("/metrics/offloadReplayedCount").cloned().unwrap_or(json!(0)),
+                        "offloadReReadCount": st.pointer("/metrics/offloadReReadCount").cloned().unwrap_or(json!(0)),
+                        "offloadReReadRatePct": st.pointer("/metrics/offloadReReadRatePct").cloned().unwrap_or(json!(0.0)),
                         "offloadTokensSaved": st.pointer("/metrics/offloadTokensSaved").cloned().unwrap_or(json!(0)),
                         "offloadFreshTokensSaved": st.pointer("/metrics/offloadFreshTokensSaved").cloned().unwrap_or(json!(0)),
                         "offloadReplayTokensSaved": st.pointer("/metrics/offloadReplayTokensSaved").cloned().unwrap_or(json!(0)),
@@ -476,7 +478,13 @@ fn main() {
                         "offloadFreshSavingsCny": st.pointer("/metrics/offloadFreshSavingsCny").cloned().unwrap_or(json!(0.0)),
                         "offloadReplaySavingsCny": st.pointer("/metrics/offloadReplaySavingsCny").cloned().unwrap_or(json!(0.0)),
                         "cacheStabilizedCount": st.pointer("/metrics/cacheStabilizedCount").cloned().unwrap_or(json!(0)),
+                        "toolsCheckedCount": st.pointer("/metrics/toolsCheckedCount").cloned().unwrap_or(json!(0)),
+                        "toolsStabilizedCount": st.pointer("/metrics/toolsStabilizedCount").cloned().unwrap_or(json!(0)),
+                        "anthropicBreakpointsCount": st.pointer("/metrics/anthropicBreakpointsCount").cloned().unwrap_or(json!(0)),
                         "cacheDriftCount": st.pointer("/metrics/cacheDriftCount").cloned().unwrap_or(json!(0)),
+                        "driftSystemCount": st.pointer("/metrics/driftSystemCount").cloned().unwrap_or(json!(0)),
+                        "driftToolsCount": st.pointer("/metrics/driftToolsCount").cloned().unwrap_or(json!(0)),
+                        "driftHistoryCount": st.pointer("/metrics/driftHistoryCount").cloned().unwrap_or(json!(0)),
                         "auxRoutedCount": st.pointer("/metrics/auxRoutedCount").cloned().unwrap_or(json!(0)),
                         "totalCombinedSavingsCny": st.pointer("/metrics/totalCombinedSavingsCny").cloned().unwrap_or(json!(0.0)),
                     }
