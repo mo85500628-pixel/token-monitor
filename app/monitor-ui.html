@@ -835,8 +835,11 @@
 
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
           <div class="card">
-            <div style="font-weight:600;margin-bottom:10px">第 3 层 · 辅助轮次免费/快模型分流</div>
-            <div class="setting-row"><div class="setting-label"><b>启用辅助意图自动分流</b><span>总结/翻译/润色/commit message 等杂活自动走省钱模型</span></div><input type="checkbox" id="shAuxEnabled"></div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px">
+              <div style="font-weight:600">第 3 层 · 辅助轮次免费/快模型分流</div>
+              <span class="badge" id="shAuxActiveBadge">已关闭</span>
+            </div>
+            <div class="setting-row"><div class="setting-label"><b>启用辅助意图自动分流</b><span>需填写目标模型才生效；未填时不会触发分流</span></div><input type="checkbox" id="shAuxEnabled"></div>
             <div class="setting-row"><div class="setting-label"><b>存在 tools 时锁死主力模型</b><span>确保编码与工具调用主轮次零降级</span></div><input type="checkbox" id="shAuxLockTools" checked></div>
             <div class="setting-row"><div class="setting-label"><b>最大字符数 / 分流目标模型</b><span>例如 Devsail 免费模型 deepseek-v4.1-flash-1214-free</span></div><div style="display:flex;gap:6px"><input type="number" min="100" step="100" class="setting-input" id="shAuxMaxChars" style="width:76px" value="2400"><input type="text" class="setting-input" id="shAuxTargetModel" style="width:190px" placeholder="deepseek-v4.1-flash-1214-free"></div></div>
             <div class="setting-row" style="flex-direction:column;align-items:stretch;gap:6px">

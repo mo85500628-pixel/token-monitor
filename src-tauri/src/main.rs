@@ -5840,7 +5840,9 @@ mod tests {
         });
 
         let gw_port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let gw = gateway::GatewayHandle::new(tmp.clone(), None);
+        config::write_json_atomic(&tmp.join("monitor-config.json"), &config::default_config_json()).unwrap();
+        let mon_cfg = config::load_monitor_config(&tmp.join("monitor-config.json"), &tmp).unwrap();
+        let gw = gateway::GatewayHandle::new(tmp.clone(), Some(mon_cfg));
         gw.save_config(gateway::GatewayConfig {
             auto_start: false,
             host: "127.0.0.1".into(),
@@ -5951,14 +5953,20 @@ mod tests {
         let replayed_cnt = m.get("offloadReplayedCount").and_then(|x| x.as_u64()).unwrap_or(0);
         let drift_cnt = m.get("cacheDriftCount").and_then(|x| x.as_u64()).unwrap_or(0);
         let saved_tok = m.get("offloadTokensSaved").and_then(|x| x.as_i64()).unwrap_or(0);
+        let fresh_tok = m.get("offloadFreshTokensSaved").and_then(|x| x.as_i64()).unwrap_or(0);
+        let replay_tok = m.get("offloadReplayTokensSaved").and_then(|x| x.as_i64()).unwrap_or(0);
+        let fresh_cny = m.get("offloadFreshSavingsCny").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        let replay_cny = m.get("offloadReplaySavingsCny").and_then(|x| x.as_f64()).unwrap_or(0.0);
         println!(
-            "[v5.2 Multi-Turn Shield Benchmark] raw={}B | wire={}B | reduction={:.1}% | offloads={} | replayed={} | savedTokens={} | cacheDrift={}",
-            raw_total_bytes, wire_total_bytes, reduction_pct, offload_cnt, replayed_cnt, saved_tok, drift_cnt
+            "[v5.2 Multi-Turn Shield Benchmark] raw={}B | wire={}B | reduction={:.1}% | offloads={} | replayed={} | savedTokens={} (fresh={}, replay={}) | freshCny=¥{:.2} | replayCny=¥{:.2} | cacheDrift={}",
+            raw_total_bytes, wire_total_bytes, reduction_pct, offload_cnt, replayed_cnt, saved_tok, fresh_tok, replay_tok, fresh_cny, replay_cny, drift_cnt
         );
 
         assert_eq!(drift_cnt, 0, "Expected ZERO KV-cache prefix drift across 10 turns!");
         assert!(reduction_pct >= 60.0, "Expected >= 60% wire byte reduction, got {reduction_pct:.1}%");
         assert!(replayed_cnt >= 14, "Expected >= 14 replayed offloads (9x log + 5x json), got {replayed_cnt}");
+        assert!(fresh_tok > 0 && replay_tok > 0 && fresh_tok + replay_tok == saved_tok);
+        assert!(fresh_cny >= replay_cny * 0.0 && (replay_cny / replay_tok.max(1) as f64) <= (fresh_cny / fresh_tok.max(1) as f64) + 1e-6);
 
         gw.stop();
         let _ = done_tx.send(());
@@ -5989,8 +5997,10 @@ mod tests {
         });
         let r1 = finops_shield::apply_local_offload(&mut b1, "openai", &cfg, &off_dir, &mut replay);
         assert_eq!(r1.offloaded_count, 1);
+        assert!(r1.fresh_tokens_saved > 0 && r1.replay_tokens_saved == 0);
         let summary_turn1 = b1["messages"][1]["content"].as_str().unwrap().to_string();
         assert!(summary_turn1.contains("ERROR[E0001]"));
+        assert!(summary_turn1.contains(" saved at `"));
         assert_eq!(finops_shield::get_offload_stats(&tmp)["fileCount"].as_u64(), Some(1));
 
         // Simulate replay-index.json corruption / deletion / eviction!
@@ -6019,6 +6029,7 @@ mod tests {
         let r2 = finops_shield::apply_local_offload(&mut b2, "openai", &cfg_changed, &off_dir, &mut replay);
         assert_eq!(r2.offloaded_count, 0);
         assert_eq!(r2.replayed_count, 1);
+        assert!(r2.replay_tokens_saved > 0 && r2.fresh_tokens_saved == 0);
         assert_eq!(b2["messages"][1]["content"].as_str().unwrap(), summary_turn1);
 
         // Verify Cache Guard reports ZERO prefix drift across Turn 1 -> Turn 2
@@ -6034,7 +6045,7 @@ mod tests {
         assert_eq!(cleared["deletedFiles"].as_u64(), Some(1));
         assert_eq!(finops_shield::get_offload_stats(&tmp)["fileCount"].as_u64(), Some(0));
 
-        // Simulate desktop restart right after clearing originals: Turn 3 MUST still recover exact Turn 1 summary!
+        // Simulate desktop restart right after clearing originals: Turn 3 MUST recover summary AND sanitize stale file path!
         replay.clear();
         let mut b3 = json!({
             "model": "deepseek-v4.1-flash",
@@ -6050,9 +6061,32 @@ mod tests {
         let r3 = finops_shield::apply_local_offload(&mut b3, "openai", &cfg_changed, &off_dir, &mut replay);
         assert_eq!(r3.offloaded_count, 0);
         assert_eq!(r3.replayed_count, 1);
-        assert_eq!(b3["messages"][1]["content"].as_str().unwrap(), summary_turn1);
-        let c3 = finops_shield::apply_cache_guard(&mut b3, "openai", "sess-rec", &cg, &mut tracker);
-        assert!(!c3.drift_detected);
+        let summary_turn3 = b3["messages"][1]["content"].as_str().unwrap().to_string();
+        assert!(summary_turn3.contains("ERROR[E0001]"));
+        assert!(!summary_turn3.contains(" saved at `"), "Stale file path must be sanitized: {summary_turn3}");
+        assert!(summary_turn3.contains("cached original file cleared/expired"), "Expected cleared/expired hint: {summary_turn3}");
+
+        // Turn 4 after sanitization stays byte-identical with zero drift!
+        let mut b4 = json!({
+            "model": "deepseek-v4.1-flash",
+            "messages": [
+                { "role": "user", "content": "check log" },
+                { "role": "tool", "content": big_log.clone() },
+                { "role": "assistant", "content": "found error" },
+                { "role": "user", "content": "fix it" },
+                { "role": "assistant", "content": "patched" },
+                { "role": "user", "content": "verify" },
+                { "role": "assistant", "content": "all green" },
+                { "role": "user", "content": "done" }
+            ]
+        });
+        let r4 = finops_shield::apply_local_offload(&mut b4, "openai", &cfg_changed, &off_dir, &mut replay);
+        assert_eq!(r4.replayed_count, 1);
+        assert_eq!(b4["messages"][1]["content"].as_str().unwrap(), summary_turn3);
+        let mut t2 = HashMap::new();
+        let _ = finops_shield::apply_cache_guard(&mut b3, "openai", "sess-post-clear", &cg, &mut t2);
+        let c4 = finops_shield::apply_cache_guard(&mut b4, "openai", "sess-post-clear", &cg, &mut t2);
+        assert!(!c4.drift_detected);
 
         let _ = fs::remove_dir_all(&tmp);
     }

@@ -83,6 +83,23 @@ function setShieldMsg(text, isErr = false) {
   el.style.color = isErr ? 'var(--red)' : 'var(--green)';
 }
 
+function updateAuxRoutingBadge() {
+  const badge = document.getElementById('shAuxActiveBadge');
+  if (!badge) return;
+  const enabled = Boolean(document.getElementById('shAuxEnabled')?.checked);
+  const target = (document.getElementById('shAuxTargetModel')?.value || '').trim();
+  if (!enabled) {
+    badge.textContent = '已关闭';
+    badge.className = 'badge';
+  } else if (!target) {
+    badge.textContent = '未填目标模型 · 未生效';
+    badge.className = 'badge orange';
+  } else {
+    badge.textContent = `已生效 → ${target}`;
+    badge.className = 'badge green';
+  }
+}
+
 function collectGatewayConfigFromDom() {
   const rows = Array.from(document.querySelectorAll('#gwUpstreamsBody tr[data-up-idx]'));
   const upstreams = rows.length
@@ -185,9 +202,9 @@ function renderGatewayStatus(st, hydrateForm = false) {
   const shKpi = document.getElementById('shieldKpiGrid');
   if (shKpi) {
     shKpi.innerHTML = `
-      <div class="kpi"><div class="kpi-label">综合节省金额（路由 + 压缩）</div><div class="kpi-val num" style="color:var(--green)">${fmtCny(m.totalCombinedSavingsCny ?? m.estimatedSavingsCny ?? 0)}</div><div class="kpi-sub">路由 ${fmtCny(m.estimatedSavingsCny || 0)} · 落盘压缩 ${fmtCny(m.offloadSavingsCny || 0)}</div></div>
+      <div class="kpi"><div class="kpi-label">综合节省金额（缓存折算）</div><div class="kpi-val num" style="color:var(--green)">${fmtCny(m.totalCombinedSavingsCny ?? m.estimatedSavingsCny ?? 0)}</div><div class="kpi-sub">路由 ${fmtCny(m.estimatedSavingsCny || 0)} · 首次非缓存 ${fmtCny(m.offloadFreshSavingsCny || 0)} · 后续缓存价 ${fmtCny(m.offloadReplaySavingsCny || 0)}</div></div>
       <div class="kpi"><div class="kpi-label">缓存保活优化 / 前缀漂移</div><div class="kpi-val num">${m.cacheStabilizedCount || 0} <span style="font-size:14px;color:${(m.cacheDriftCount || 0) > 0 ? 'var(--orange)' : 'var(--fg-tertiary)'}">/ ${m.cacheDriftCount || 0}</span></div><div class="kpi-sub">确定性排序 + Anthropic 断点保活</div></div>
-      <div class="kpi"><div class="kpi-label">原件落盘 / 多轮一致回放</div><div class="kpi-val num">${m.offloadCount || 0} <span style="font-size:14px;color:var(--green)">/ ${m.offloadReplayedCount || 0}</span></div><div class="kpi-sub">累计省估算 ${fmtNum(m.offloadTokensSaved || 0)} Tokens（零打碎缓存）</div></div>
+      <div class="kpi"><div class="kpi-label">原件落盘 / 多轮一致回放</div><div class="kpi-val num">${m.offloadCount || 0} <span style="font-size:14px;color:var(--green)">/ ${m.offloadReplayedCount || 0}</span></div><div class="kpi-sub">累计防膨胀 ${fmtNum(m.offloadTokensSaved || 0)} Tokens（首次 ${fmtNum(m.offloadFreshTokensSaved || 0)} + 回放 ${fmtNum(m.offloadReplayTokensSaved || 0)}）</div></div>
       <div class="kpi"><div class="kpi-label">辅助意图分流 / 预算降级</div><div class="kpi-val num">${m.auxRoutedCount || 0} / ${m.budgetDowngradedCount || 0}</div><div class="kpi-sub">带工具主轮次自动锁死旗舰模型</div></div>
     `;
   }
@@ -253,6 +270,7 @@ function renderGatewayStatus(st, hydrateForm = false) {
     setChk('shHeadroomEnabled', hr.enabled);
     setVal('shHeadroomUrl', hr.baseUrl || 'http://127.0.0.1:8787');
     setChk('shHeadroomFailOpen', hr.failOpen !== false);
+    updateAuxRoutingBadge();
     renderUpstreamsEditor(c.upstreams || []);
   }
 
@@ -416,11 +434,18 @@ export function initGatewayAndPluginsUi() {
     if (r?.ok) {
       gwConfigCache = r.config;
       renderGatewayStatus(r.status, true);
-      setShieldMsg('三层省钱引擎策略已保存并实时生效 ✓');
+      if (cfg.shield.auxRouting.enabled && !cfg.shield.auxRouting.targetModel) {
+        setShieldMsg('已保存，但第 3 层未填目标模型当前不会生效', true);
+      } else {
+        setShieldMsg('三层省钱引擎策略已保存并实时生效 ✓');
+      }
     } else {
       setShieldMsg(r?.error || '保存失败', true);
     }
   });
+
+  document.getElementById('shAuxEnabled')?.addEventListener('change', updateAuxRoutingBadge);
+  document.getElementById('shAuxTargetModel')?.addEventListener('input', updateAuxRoutingBadge);
 
   document.getElementById('btnClearOffloads')?.addEventListener('click', async () => {
     const r = await api.gatewayClearOffloads();

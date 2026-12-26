@@ -210,7 +210,15 @@ pub struct GatewayEvent {
     #[serde(default)]
     pub tokens_saved_offload: i64,
     #[serde(default)]
+    pub offload_fresh_tokens_saved: i64,
+    #[serde(default)]
+    pub offload_replay_tokens_saved: i64,
+    #[serde(default)]
     pub offload_savings_cny: f64,
+    #[serde(default)]
+    pub offload_fresh_savings_cny: f64,
+    #[serde(default)]
+    pub offload_replay_savings_cny: f64,
     #[serde(default)]
     pub offload_replayed_count: u32,
     #[serde(default)]
@@ -244,7 +252,11 @@ struct GatewayRuntimeState {
     offload_count: u64,
     offload_replayed_count: u64,
     offload_tokens_saved: i64,
+    offload_fresh_tokens_saved: i64,
+    offload_replay_tokens_saved: i64,
     offload_savings_cny: f64,
+    offload_fresh_savings_cny: f64,
+    offload_replay_savings_cny: f64,
     cache_stabilized_count: u64,
     cache_drift_count: u64,
     prefix_tracker: HashMap<String, SessionPrefixState>,
@@ -771,6 +783,8 @@ fn build_status_json(
 
     let est_savings = round2(st.estimated_savings_cny);
     let offload_sav = round2(st.offload_savings_cny);
+    let offload_fresh_sav = round2(st.offload_fresh_savings_cny);
+    let offload_replay_sav = round2(st.offload_replay_savings_cny);
     let combined_savings = round2(est_savings + offload_sav);
 
     json!({
@@ -793,7 +807,11 @@ fn build_status_json(
             "offloadCount": st.offload_count,
             "offloadReplayedCount": st.offload_replayed_count,
             "offloadTokensSaved": st.offload_tokens_saved,
+            "offloadFreshTokensSaved": st.offload_fresh_tokens_saved,
+            "offloadReplayTokensSaved": st.offload_replay_tokens_saved,
             "offloadSavingsCny": offload_sav,
+            "offloadFreshSavingsCny": offload_fresh_sav,
+            "offloadReplaySavingsCny": offload_replay_sav,
             "cacheStabilizedCount": st.cache_stabilized_count,
             "cacheDriftCount": st.cache_drift_count,
             "totalCombinedSavingsCny": combined_savings,
@@ -1113,10 +1131,30 @@ fn apply_event_to_state(st: &mut GatewayRuntimeState, ev: &GatewayEvent, day: &s
         st.offload_replayed_count += ev.offload_replayed_count as u64;
     }
     if ev.tokens_saved_offload > 0 {
-        if ev.offload_replayed_count == 0 {
+        let has_split = ev.offload_fresh_tokens_saved > 0
+            || ev.offload_replay_tokens_saved > 0
+            || ev.offload_fresh_savings_cny > 0.0
+            || ev.offload_replay_savings_cny > 0.0;
+        let (f_tok, r_tok, f_cny, r_cny) = if has_split {
+            (
+                ev.offload_fresh_tokens_saved,
+                ev.offload_replay_tokens_saved,
+                ev.offload_fresh_savings_cny,
+                ev.offload_replay_savings_cny,
+            )
+        } else if ev.offload_replayed_count == 0 {
+            (ev.tokens_saved_offload, 0, ev.offload_savings_cny, 0.0)
+        } else {
+            (0, ev.tokens_saved_offload, 0.0, ev.offload_savings_cny)
+        };
+        if f_tok > 0 || ev.offload_replayed_count == 0 {
             st.offload_count += 1;
         }
         st.offload_tokens_saved += ev.tokens_saved_offload;
+        st.offload_fresh_tokens_saved += f_tok;
+        st.offload_replay_tokens_saved += r_tok;
+        st.offload_fresh_savings_cny += f_cny;
+        st.offload_replay_savings_cny += r_cny;
         st.offload_savings_cny += ev.offload_savings_cny;
     }
     if ev.cache_breakpoints_injected > 0 {
@@ -1305,7 +1343,11 @@ fn handle_connection(
                     "offloadCount": s.offload_count,
                     "offloadReplayedCount": s.offload_replayed_count,
                     "offloadTokensSaved": s.offload_tokens_saved,
+                    "offloadFreshTokensSaved": s.offload_fresh_tokens_saved,
+                    "offloadReplayTokensSaved": s.offload_replay_tokens_saved,
                     "offloadSavingsCny": off_sav,
+                    "offloadFreshSavingsCny": round2(s.offload_fresh_savings_cny),
+                    "offloadReplaySavingsCny": round2(s.offload_replay_savings_cny),
                     "cacheStabilizedCount": s.cache_stabilized_count,
                     "cacheDriftCount": s.cache_drift_count,
                     "totalCombinedSavingsCny": round2(est_sav + off_sav),
@@ -1459,7 +1501,11 @@ fn handle_connection(
                 route_reason: String::new(),
                 saved_cost_cny: 0.0,
                 tokens_saved_offload: 0,
+                offload_fresh_tokens_saved: 0,
+                offload_replay_tokens_saved: 0,
                 offload_savings_cny: 0.0,
+                offload_fresh_savings_cny: 0.0,
+                offload_replay_savings_cny: 0.0,
                 offload_replayed_count: 0,
                 cache_drift_detected: false,
                 cache_drift_reason: String::new(),
@@ -1498,6 +1544,8 @@ fn handle_connection(
     let mut forward_body = req.body.clone();
     let mut body_dirty = false;
     let mut offload_tokens_saved = 0i64;
+    let mut offload_fresh_tokens_saved = 0i64;
+    let mut offload_replay_tokens_saved = 0i64;
     let mut offload_replayed_count = 0u32;
     let mut cache_drift_detected = false;
     let mut cache_drift_reason = String::new();
@@ -1517,6 +1565,8 @@ fn handle_connection(
             if off_res.offloaded_count > 0 || off_res.replayed_count > 0 {
                 body_dirty = true;
                 offload_tokens_saved = off_res.est_tokens_saved;
+                offload_fresh_tokens_saved = off_res.fresh_tokens_saved;
+                offload_replay_tokens_saved = off_res.replay_tokens_saved;
                 offload_replayed_count = off_res.replayed_count;
             }
 
@@ -1803,7 +1853,11 @@ fn handle_connection(
             route_reason,
             saved_cost_cny: 0.0,
             tokens_saved_offload: 0,
+            offload_fresh_tokens_saved: 0,
+            offload_replay_tokens_saved: 0,
             offload_savings_cny: 0.0,
+            offload_fresh_savings_cny: 0.0,
+            offload_replay_savings_cny: 0.0,
             offload_replayed_count: 0,
             cache_drift_detected,
             cache_drift_reason,
@@ -1940,11 +1994,17 @@ fn handle_connection(
         0.0
     };
 
-    let offload_savings_cny = if offload_tokens_saved > 0 {
-        round2(estimate_cost_cny(&mon_opt, &final_model, offload_tokens_saved, 0, 0, 0, now_ms))
+    let offload_fresh_savings_cny = if offload_fresh_tokens_saved > 0 {
+        round2(estimate_cost_cny(&mon_opt, &final_model, offload_fresh_tokens_saved, 0, 0, 0, now_ms))
     } else {
         0.0
     };
+    let offload_replay_savings_cny = if offload_replay_tokens_saved > 0 {
+        round2(estimate_cost_cny(&mon_opt, &final_model, 0, 0, offload_replay_tokens_saved, 0, now_ms))
+    } else {
+        0.0
+    };
+    let offload_savings_cny = round2(offload_fresh_savings_cny + offload_replay_savings_cny);
 
     let ev = GatewayEvent {
         id: req_id,
@@ -1972,7 +2032,11 @@ fn handle_connection(
         route_reason,
         saved_cost_cny,
         tokens_saved_offload: offload_tokens_saved,
+        offload_fresh_tokens_saved,
+        offload_replay_tokens_saved,
         offload_savings_cny,
+        offload_fresh_savings_cny,
+        offload_replay_savings_cny,
         offload_replayed_count,
         cache_drift_detected,
         cache_drift_reason,

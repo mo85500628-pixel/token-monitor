@@ -185,6 +185,8 @@ pub struct OffloadResult {
     pub bytes_before: usize,
     pub bytes_after: usize,
     pub est_tokens_saved: i64,
+    pub fresh_tokens_saved: i64,
+    pub replay_tokens_saved: i64,
     pub saved_files: Vec<String>,
 }
 
@@ -918,6 +920,37 @@ fn try_offload_text(
     Some((final_text, raw.len(), compacted.len(), saved_str))
 }
 
+fn sanitize_stale_offload_path(summary: &str, dir: &Path, raw_hash: &str) -> String {
+    if content_addressed_offload_path(dir, raw_hash).is_file() {
+        return summary.to_string();
+    }
+    const MARKER: &str = "\n\n[Token Monitor Offload: original ";
+    const SAVED_TAG: &str = " saved at `";
+    const OLD_TAIL: &str = "). Read/grep that file if exact omitted lines are needed.]";
+    const NEW_TAIL: &str = "; cached original file cleared/expired).]";
+    let Some(m_pos) = summary.rfind(MARKER) else {
+        return summary.to_string();
+    };
+    let tail = &summary[m_pos..];
+    let Some(s_rel) = tail.find(SAVED_TAG) else {
+        return summary.to_string();
+    };
+    let after_saved = &tail[s_rel + SAVED_TAG.len()..];
+    let Some(end_bt) = after_saved.find("` (") else {
+        return summary.to_string();
+    };
+    let mut fixed_tail = format!(
+        "{} summarized ({}",
+        &tail[..s_rel],
+        &after_saved[end_bt + 3..]
+    );
+    if fixed_tail.ends_with(OLD_TAIL) {
+        fixed_tail.truncate(fixed_tail.len() - OLD_TAIL.len());
+        fixed_tail.push_str(NEW_TAIL);
+    }
+    format!("{}{}", &summary[..m_pos], fixed_tail)
+}
+
 fn process_tool_string(
     s: &mut String,
     msg_idx: usize,
@@ -944,10 +977,16 @@ fn process_tool_string(
             );
             let after = marker.len();
             if after < before {
+                let saved_tok = ((before.saturating_sub(after)) as f64 / 3.5).round() as i64;
                 res.replayed_count += 1;
                 res.bytes_before += before;
                 res.bytes_after += after;
-                res.est_tokens_saved += ((before.saturating_sub(after)) as f64 / 3.5).round() as i64;
+                res.est_tokens_saved += saved_tok;
+                if is_new_turn {
+                    res.fresh_tokens_saved += saved_tok;
+                } else {
+                    res.replay_tokens_saved += saved_tok;
+                }
                 *s = marker;
                 return;
             }
@@ -956,16 +995,26 @@ fn process_tool_string(
         }
     }
 
-    // 2. True LRU replay hit -> exact byte-for-byte identical summary
+    // 2. True LRU replay hit -> exact byte-for-byte identical summary (sanitizing path only if raw file was cleared/expired)
     if let Some(cached) = replay.get_touch(&raw_hash) {
+        if is_new_turn
+            && cfg.save_original_file
+            && cached.contains(" saved at `")
+            && !content_addressed_offload_path(dir, &raw_hash).is_file()
+        {
+            let _ = save_offload_original(dir, s, cfg.retention_hours);
+        }
+        let sanitized = sanitize_stale_offload_path(&cached, dir, &raw_hash);
         let before = s.len();
-        let after = cached.len();
+        let after = sanitized.len();
         if after < before {
+            let saved_tok = ((before.saturating_sub(after)) as f64 / 3.5).round() as i64;
             res.replayed_count += 1;
             res.bytes_before += before;
             res.bytes_after += after;
-            res.est_tokens_saved += ((before.saturating_sub(after)) as f64 / 3.5).round() as i64;
-            *s = cached;
+            res.est_tokens_saved += saved_tok;
+            res.replay_tokens_saved += saved_tok;
+            *s = sanitized;
         }
         return;
     }
@@ -974,16 +1023,19 @@ fn process_tool_string(
     if !is_new_turn {
         let sum_path = content_addressed_summary_path(dir, &raw_hash);
         if let Ok(cached) = fs::read_to_string(&sum_path) {
+            let sanitized = sanitize_stale_offload_path(&cached, dir, &raw_hash);
             let before = s.len();
-            let after = cached.len();
-            if !cached.is_empty() && after < before {
+            let after = sanitized.len();
+            if !sanitized.is_empty() && after < before {
+                let saved_tok = ((before.saturating_sub(after)) as f64 / 3.5).round() as i64;
                 res.replayed_count += 1;
                 res.bytes_before += before;
                 res.bytes_after += after;
-                res.est_tokens_saved += ((before.saturating_sub(after)) as f64 / 3.5).round() as i64;
-                replay.insert(raw_hash, cached.clone());
+                res.est_tokens_saved += saved_tok;
+                res.replay_tokens_saved += saved_tok;
+                replay.insert(raw_hash, sanitized.clone());
                 *dirty_replay = true;
-                *s = cached;
+                *s = sanitized;
             }
         }
         return;
@@ -992,10 +1044,12 @@ fn process_tool_string(
     // 4. Fresh new-turn tool output offload
     if let Some((new_s, before, _after, path_opt)) = try_offload_text(s, cfg, dir) {
         let after = new_s.len();
+        let saved_tok = ((before.saturating_sub(after)) as f64 / 3.5).round() as i64;
         res.offloaded_count += 1;
         res.bytes_before += before;
         res.bytes_after += after;
-        res.est_tokens_saved += ((before.saturating_sub(after)) as f64 / 3.5).round() as i64;
+        res.est_tokens_saved += saved_tok;
+        res.fresh_tokens_saved += saved_tok;
         if let Some(p) = path_opt {
             res.saved_files.push(p);
         }
