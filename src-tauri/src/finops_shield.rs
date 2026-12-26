@@ -898,8 +898,9 @@ fn try_offload_text(
     let est_saved = ((raw.len().saturating_sub(compacted.len())) as f64 / 3.5).round() as i64;
     let footer = if let Some(ref p) = saved_str {
         format!(
-            "\n\n[Token Monitor Offload: original {} bytes saved at `{p}` (~{} tokens saved). Read/grep that file if exact omitted lines are needed.]",
+            "\n\n[Token Monitor Offload: original {} bytes temporarily saved at `{p}` (auto-pruned after {}h; ~{} tokens saved). If still present, read/grep that file when exact omitted lines are needed.]",
             raw.len(),
+            cfg.retention_hours,
             est_saved.max(0)
         )
     } else {
@@ -920,22 +921,40 @@ fn try_offload_text(
     Some((final_text, raw.len(), compacted.len(), saved_str))
 }
 
+fn extract_saved_path_from_summary(summary: &str) -> Option<&str> {
+    const SAVED_TAG: &str = " saved at `";
+    let pos = summary.rfind(SAVED_TAG)?;
+    let rest = &summary[pos + SAVED_TAG.len()..];
+    let end = rest.find('`')?;
+    let p = &rest[..end];
+    if p.is_empty() { None } else { Some(p) }
+}
+
 fn sanitize_stale_offload_path(summary: &str, dir: &Path, raw_hash: &str) -> String {
-    if content_addressed_offload_path(dir, raw_hash).is_file() {
+    let exists = extract_saved_path_from_summary(summary)
+        .map(|p| Path::new(p).is_file())
+        .unwrap_or_else(|| content_addressed_offload_path(dir, raw_hash).is_file());
+    if exists {
         return summary.to_string();
     }
     const MARKER: &str = "\n\n[Token Monitor Offload: original ";
+    const TEMP_TAG: &str = " temporarily saved at `";
     const SAVED_TAG: &str = " saved at `";
-    const OLD_TAIL: &str = "). Read/grep that file if exact omitted lines are needed.]";
+    const OLD_TAIL_1: &str = "). Read/grep that file if exact omitted lines are needed.]";
+    const OLD_TAIL_2: &str = "). If still present, read/grep that file when exact omitted lines are needed.]";
     const NEW_TAIL: &str = "; cached original file cleared/expired).]";
     let Some(m_pos) = summary.rfind(MARKER) else {
         return summary.to_string();
     };
     let tail = &summary[m_pos..];
-    let Some(s_rel) = tail.find(SAVED_TAG) else {
+    let (s_rel, tag_len) = if let Some(p) = tail.find(TEMP_TAG) {
+        (p, TEMP_TAG.len())
+    } else if let Some(p) = tail.find(SAVED_TAG) {
+        (p, SAVED_TAG.len())
+    } else {
         return summary.to_string();
     };
-    let after_saved = &tail[s_rel + SAVED_TAG.len()..];
+    let after_saved = &tail[s_rel + tag_len..];
     let Some(end_bt) = after_saved.find("` (") else {
         return summary.to_string();
     };
@@ -944,8 +963,11 @@ fn sanitize_stale_offload_path(summary: &str, dir: &Path, raw_hash: &str) -> Str
         &tail[..s_rel],
         &after_saved[end_bt + 3..]
     );
-    if fixed_tail.ends_with(OLD_TAIL) {
-        fixed_tail.truncate(fixed_tail.len() - OLD_TAIL.len());
+    if fixed_tail.ends_with(OLD_TAIL_1) {
+        fixed_tail.truncate(fixed_tail.len() - OLD_TAIL_1.len());
+        fixed_tail.push_str(NEW_TAIL);
+    } else if fixed_tail.ends_with(OLD_TAIL_2) {
+        fixed_tail.truncate(fixed_tail.len() - OLD_TAIL_2.len());
         fixed_tail.push_str(NEW_TAIL);
     }
     format!("{}{}", &summary[..m_pos], fixed_tail)
@@ -995,47 +1017,73 @@ fn process_tool_string(
         }
     }
 
-    // 2. True LRU replay hit -> exact byte-for-byte identical summary (sanitizing path only if raw file was cleared/expired)
+    // 2. True LRU replay hit
+    // - History (`!is_new_turn`): NEVER mutate cached summary, preserving byte-exact KV prefix cache even if raw file was cleared.
+    // - Fresh new turn (`is_new_turn`): ensure referenced file exists (or sanitize / regenerate), and bill savings at uncached rate.
     if let Some(cached) = replay.get_touch(&raw_hash) {
-        if is_new_turn
-            && cfg.save_original_file
-            && cached.contains(" saved at `")
-            && !content_addressed_offload_path(dir, &raw_hash).is_file()
-        {
-            let _ = save_offload_original(dir, s, cfg.retention_hours);
+        let mut out_summary = cached;
+        if is_new_turn {
+            if let Some(path_str) = extract_saved_path_from_summary(&out_summary) {
+                let p = Path::new(path_str);
+                if !p.is_file() {
+                    if cfg.save_original_file {
+                        if p == content_addressed_offload_path(dir, &raw_hash) {
+                            let _ = save_offload_original(dir, s, cfg.retention_hours);
+                        } else {
+                            // Legacy timestamped missing path on a brand-new turn -> fall through to Step 4
+                            // so a valid content-addressed file & sidecar are written cleanly.
+                            out_summary.clear();
+                        }
+                    } else {
+                        let sanitized = sanitize_stale_offload_path(&out_summary, dir, &raw_hash);
+                        if sanitized != out_summary {
+                            let _ = fs::create_dir_all(dir);
+                            let _ = fs::write(content_addressed_summary_path(dir, &raw_hash), sanitized.as_bytes());
+                            replay.insert(raw_hash.clone(), sanitized.clone());
+                            *dirty_replay = true;
+                            out_summary = sanitized;
+                        }
+                    }
+                }
+            }
         }
-        let sanitized = sanitize_stale_offload_path(&cached, dir, &raw_hash);
-        let before = s.len();
-        let after = sanitized.len();
-        if after < before {
-            let saved_tok = ((before.saturating_sub(after)) as f64 / 3.5).round() as i64;
-            res.replayed_count += 1;
-            res.bytes_before += before;
-            res.bytes_after += after;
-            res.est_tokens_saved += saved_tok;
-            res.replay_tokens_saved += saved_tok;
-            *s = sanitized;
+        if !out_summary.is_empty() {
+            let before = s.len();
+            let after = out_summary.len();
+            if after < before {
+                let saved_tok = ((before.saturating_sub(after)) as f64 / 3.5).round() as i64;
+                res.replayed_count += 1;
+                res.bytes_before += before;
+                res.bytes_after += after;
+                res.est_tokens_saved += saved_tok;
+                if is_new_turn {
+                    res.fresh_tokens_saved += saved_tok;
+                } else {
+                    res.replay_tokens_saved += saved_tok;
+                }
+                *s = out_summary;
+            }
+            return;
         }
-        return;
     }
 
-    // 3. Zero-rebound verbatim disk recovery if replay-index.json was evicted/cleared/corrupted
+    // 3. Zero-rebound verbatim disk recovery if replay-index.json was evicted/cleared/corrupted.
+    // History MUST NEVER be mutated; emit `.summary.txt` byte-for-byte verbatim.
     if !is_new_turn {
         let sum_path = content_addressed_summary_path(dir, &raw_hash);
         if let Ok(cached) = fs::read_to_string(&sum_path) {
-            let sanitized = sanitize_stale_offload_path(&cached, dir, &raw_hash);
             let before = s.len();
-            let after = sanitized.len();
-            if !sanitized.is_empty() && after < before {
+            let after = cached.len();
+            if !cached.is_empty() && after < before {
                 let saved_tok = ((before.saturating_sub(after)) as f64 / 3.5).round() as i64;
                 res.replayed_count += 1;
                 res.bytes_before += before;
                 res.bytes_after += after;
                 res.est_tokens_saved += saved_tok;
                 res.replay_tokens_saved += saved_tok;
-                replay.insert(raw_hash, sanitized.clone());
+                replay.insert(raw_hash, cached.clone());
                 *dirty_replay = true;
-                *s = sanitized;
+                *s = cached;
             }
         }
         return;

@@ -5827,7 +5827,7 @@ mod tests {
                     cap_bg.lock().unwrap().push(String::from_utf8_lossy(&raw[pos + 4..]).to_string());
                 }
                 let body = json!({
-                    "model": "deepseek-v4.1-flash",
+                    "model": "kimi-k3",
                     "choices": [{"message": {"role": "assistant", "content": "ok"}}],
                     "usage": {"prompt_tokens": 500, "completion_tokens": 20}
                 }).to_string();
@@ -5915,7 +5915,7 @@ mod tests {
                 }
             }
             let payload = json!({
-                "model": "deepseek-v4.1-flash",
+                "model": "kimi-k3",
                 "messages": messages
             });
             raw_total_bytes += serde_json::to_vec(&payload).unwrap().len();
@@ -5966,7 +5966,8 @@ mod tests {
         assert!(reduction_pct >= 60.0, "Expected >= 60% wire byte reduction, got {reduction_pct:.1}%");
         assert!(replayed_cnt >= 14, "Expected >= 14 replayed offloads (9x log + 5x json), got {replayed_cnt}");
         assert!(fresh_tok > 0 && replay_tok > 0 && fresh_tok + replay_tok == saved_tok);
-        assert!(fresh_cny >= replay_cny * 0.0 && (replay_cny / replay_tok.max(1) as f64) <= (fresh_cny / fresh_tok.max(1) as f64) + 1e-6);
+        assert!(fresh_cny >= 0.0 && (replay_cny / replay_tok.max(1) as f64) <= (fresh_cny / fresh_tok.max(1) as f64) + 1e-6);
+        assert!(replay_cny > 0.0, "Expected non-zero aggregated replay savings via round4, got {replay_cny}");
 
         gw.stop();
         let _ = done_tx.send(());
@@ -6045,7 +6046,8 @@ mod tests {
         assert_eq!(cleared["deletedFiles"].as_u64(), Some(1));
         assert_eq!(finops_shield::get_offload_stats(&tmp)["fileCount"].as_u64(), Some(0));
 
-        // Simulate desktop restart right after clearing originals: Turn 3 MUST recover summary AND sanitize stale file path!
+        // Simulate desktop restart right after clearing originals:
+        // Turn 3 is HISTORY (`!is_new_turn`) -> MUST recover summary_turn1 BYTE-IDENTICALLY with ZERO KV drift!
         replay.clear();
         let mut b3 = json!({
             "model": "deepseek-v4.1-flash",
@@ -6061,32 +6063,41 @@ mod tests {
         let r3 = finops_shield::apply_local_offload(&mut b3, "openai", &cfg_changed, &off_dir, &mut replay);
         assert_eq!(r3.offloaded_count, 0);
         assert_eq!(r3.replayed_count, 1);
-        let summary_turn3 = b3["messages"][1]["content"].as_str().unwrap().to_string();
-        assert!(summary_turn3.contains("ERROR[E0001]"));
-        assert!(!summary_turn3.contains(" saved at `"), "Stale file path must be sanitized: {summary_turn3}");
-        assert!(summary_turn3.contains("cached original file cleared/expired"), "Expected cleared/expired hint: {summary_turn3}");
+        assert!(r3.replay_tokens_saved > 0 && r3.fresh_tokens_saved == 0);
+        assert_eq!(b3["messages"][1]["content"].as_str().unwrap(), summary_turn1);
+        let c3 = finops_shield::apply_cache_guard(&mut b3, "openai", "sess-rec", &cg, &mut tracker);
+        assert!(!c3.drift_detected, "Clearing raw originals must NEVER cause history_mutated drift!");
 
-        // Turn 4 after sanitization stays byte-identical with zero drift!
-        let mut b4 = json!({
+        // Turn 4 in a BRAND-NEW session (`is_new_turn == true`, same `big_log`):
+        // (a) With `save_original_file: true` -> re-materializes the content-addressed raw file on disk & bills fresh rate.
+        let mut b4_new_save = json!({
             "model": "deepseek-v4.1-flash",
             "messages": [
-                { "role": "user", "content": "check log" },
-                { "role": "tool", "content": big_log.clone() },
-                { "role": "assistant", "content": "found error" },
-                { "role": "user", "content": "fix it" },
-                { "role": "assistant", "content": "patched" },
-                { "role": "user", "content": "verify" },
-                { "role": "assistant", "content": "all green" },
-                { "role": "user", "content": "done" }
+                { "role": "user", "content": "new session check log" },
+                { "role": "tool", "content": big_log.clone() }
             ]
         });
-        let r4 = finops_shield::apply_local_offload(&mut b4, "openai", &cfg_changed, &off_dir, &mut replay);
-        assert_eq!(r4.replayed_count, 1);
-        assert_eq!(b4["messages"][1]["content"].as_str().unwrap(), summary_turn3);
-        let mut t2 = HashMap::new();
-        let _ = finops_shield::apply_cache_guard(&mut b3, "openai", "sess-post-clear", &cg, &mut t2);
-        let c4 = finops_shield::apply_cache_guard(&mut b4, "openai", "sess-post-clear", &cg, &mut t2);
-        assert!(!c4.drift_detected);
+        let r4a = finops_shield::apply_local_offload(&mut b4_new_save, "openai", &cfg, &off_dir, &mut replay);
+        assert_eq!(r4a.replayed_count, 1);
+        assert!(r4a.fresh_tokens_saved > 0 && r4a.replay_tokens_saved == 0);
+        assert_eq!(finops_shield::get_offload_stats(&tmp)["fileCount"].as_u64(), Some(1), "New turn must re-materialize missing raw file");
+        assert_eq!(b4_new_save["messages"][1]["content"].as_str().unwrap(), summary_turn1);
+
+        // (b) Clear again, then new session with `save_original_file: false` -> sanitizes stale file path cleanly.
+        let _ = finops_shield::clear_offload_files(&tmp).unwrap();
+        let mut b4_new_nosave = json!({
+            "model": "deepseek-v4.1-flash",
+            "messages": [
+                { "role": "user", "content": "new session no save" },
+                { "role": "tool", "content": big_log.clone() }
+            ]
+        });
+        let r4b = finops_shield::apply_local_offload(&mut b4_new_nosave, "openai", &cfg_changed, &off_dir, &mut replay);
+        assert_eq!(r4b.replayed_count, 1);
+        assert!(r4b.fresh_tokens_saved > 0 && r4b.replay_tokens_saved == 0);
+        let sanitized_new = b4_new_nosave["messages"][1]["content"].as_str().unwrap().to_string();
+        assert!(!sanitized_new.contains(" saved at `"), "New turn without raw file must not emit dead path: {sanitized_new}");
+        assert!(sanitized_new.contains("cached original file cleared/expired"), "Expected cleared/expired hint: {sanitized_new}");
 
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -6376,6 +6387,136 @@ mod tests {
         assert_eq!(off_st.pointer("/metrics/offloadCount").and_then(|x| x.as_u64()), Some(1));
         assert!(off_st.pointer("/metrics/offloadTokensSaved").and_then(|x| x.as_i64()).unwrap_or(0) > 0);
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_v52_mid_session_clear_offloads_zero_kv_drift() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let tmp = std::env::temp_dir().join(format!("tm-v52-midclear-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up_port = listener.local_addr().unwrap().port();
+        let srv = std::thread::spawn(move || {
+            let mut keep_alive = Vec::new();
+            for conn in listener.incoming().take(3) {
+                let Ok(mut s) = conn else { break };
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut expected_total: Option<usize> = None;
+                while let Ok(n) = s.read(&mut chunk) {
+                    if n == 0 { break; }
+                    raw.extend_from_slice(&chunk[..n]);
+                    if expected_total.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let hdr = String::from_utf8_lossy(&raw[..pos]);
+                            let cl = hdr.lines().find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                if k.trim().eq_ignore_ascii_case("content-length") { v.trim().parse::<usize>().ok() } else { None }
+                            }).unwrap_or(0);
+                            expected_total = Some(pos + 4 + cl);
+                        }
+                    }
+                    if let Some(tot) = expected_total { if raw.len() >= tot { break; } }
+                }
+                let body = json!({
+                    "model": "deepseek-v4.1-flash",
+                    "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                    "usage": {"prompt_tokens": 300, "completion_tokens": 10}
+                }).to_string();
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = s.write_all(resp.as_bytes());
+                let _ = s.flush();
+                keep_alive.push(s);
+            }
+            let _ = done_rx.recv_timeout(std::time::Duration::from_secs(3));
+        });
+
+        let gw_port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let gw = gateway::GatewayHandle::new(tmp.clone(), None);
+        gw.save_config(gateway::GatewayConfig {
+            auto_start: false,
+            host: "127.0.0.1".into(),
+            port: gw_port,
+            upstreams: vec![gateway::GatewayUpstream {
+                id: "up-mc".into(),
+                name: "Mock-MC".into(),
+                protocol: "openai".into(),
+                base_url: format!("http://127.0.0.1:{up_port}/v1"),
+                api_key: String::new(),
+                api_key_enc: String::new(),
+                model_match: String::new(),
+                priority: 1,
+                enabled: true,
+            }],
+            circuit_breaker: gateway::CircuitBreakerConfig { enabled: false, ..Default::default() },
+            auto_routing: gateway::AutoRoutingConfig::default(),
+            shield: finops_shield::FinOpsShieldConfig::default(),
+        }).unwrap();
+
+        let addr = gw.start().unwrap();
+        let agent = ureq::AgentBuilder::new().try_proxy_from_env(false).build();
+        let url = format!("http://{addr}/v1/chat/completions");
+        let big_log = (0..220)
+            .map(|i| if i == 110 { "ERROR: boom".to_string() } else { format!("INFO line {i} padding_padding_padding_padding") })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        // Turn 1: fresh offload creates raw file + summary
+        let _ = agent.post(&url).set("X-TM-Session", "sess-mc").send_json(&json!({
+            "model": "deepseek-v4.1-flash",
+            "messages": [
+                {"role": "user", "content": "check"},
+                {"role": "tool", "content": big_log.clone()}
+            ]
+        })).unwrap();
+
+        // Turn 2: replay before clear
+        let _ = agent.post(&url).set("X-TM-Session", "sess-mc").send_json(&json!({
+            "model": "deepseek-v4.1-flash",
+            "messages": [
+                {"role": "user", "content": "check"},
+                {"role": "tool", "content": big_log.clone()},
+                {"role": "assistant", "content": "found"},
+                {"role": "user", "content": "fix"}
+            ]
+        })).unwrap();
+
+        // Clear raw offload files MID-SESSION!
+        let _ = finops_shield::clear_offload_files(&tmp).unwrap();
+
+        // Turn 3: MUST NOT mutate history, MUST keep identical tokensSavedOffload & zero cacheDrift!
+        let _ = agent.post(&url).set("X-TM-Session", "sess-mc").send_json(&json!({
+            "model": "deepseek-v4.1-flash",
+            "messages": [
+                {"role": "user", "content": "check"},
+                {"role": "tool", "content": big_log},
+                {"role": "assistant", "content": "found"},
+                {"role": "user", "content": "fix"},
+                {"role": "assistant", "content": "done"},
+                {"role": "user", "content": "confirm"}
+            ]
+        })).unwrap();
+
+        let st = gw.status_json();
+        assert_eq!(st.pointer("/metrics/cacheDriftCount").and_then(|x| x.as_u64()), Some(0), "Mid-session clear must cause ZERO drift!");
+        let evs = st["recentEvents"].as_array().unwrap();
+        assert_eq!(evs.len(), 3);
+        let t1_tok = evs[2]["tokensSavedOffload"].as_i64().unwrap();
+        let t2_tok = evs[1]["tokensSavedOffload"].as_i64().unwrap();
+        let t3_tok = evs[0]["tokensSavedOffload"].as_i64().unwrap();
+        assert_eq!(t1_tok, t2_tok);
+        assert_eq!(t2_tok, t3_tok);
+
+        gw.stop();
+        let _ = done_tx.send(());
+        let _ = srv.join();
         let _ = fs::remove_dir_all(&tmp);
     }
 }

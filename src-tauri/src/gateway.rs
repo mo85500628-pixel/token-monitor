@@ -1986,25 +1986,26 @@ fn handle_connection(
         0.0
     };
     let final_model = if model.is_empty() { "(unknown)".into() } else { model };
+    let round4 = |v: f64| (v * 10_000.0).round() / 10_000.0;
     let cost_cny = round2(estimate_cost_cny(&mon_opt, &final_model, inp, outp, cr, cw, now_ms));
     let saved_cost_cny = if !routed_from.is_empty() {
         let orig_cost = estimate_cost_cny(&mon_opt, &routed_from, inp, outp, cr, cw, now_ms);
-        round2((orig_cost - cost_cny).max(0.0))
+        round4((orig_cost - cost_cny).max(0.0))
     } else {
         0.0
     };
 
     let offload_fresh_savings_cny = if offload_fresh_tokens_saved > 0 {
-        round2(estimate_cost_cny(&mon_opt, &final_model, offload_fresh_tokens_saved, 0, 0, 0, now_ms))
+        round4(estimate_cost_cny(&mon_opt, &final_model, offload_fresh_tokens_saved, 0, 0, 0, now_ms))
     } else {
         0.0
     };
     let offload_replay_savings_cny = if offload_replay_tokens_saved > 0 {
-        round2(estimate_cost_cny(&mon_opt, &final_model, 0, 0, offload_replay_tokens_saved, 0, now_ms))
+        round4(estimate_cost_cny(&mon_opt, &final_model, 0, 0, offload_replay_tokens_saved, 0, now_ms))
     } else {
         0.0
     };
-    let offload_savings_cny = round2(offload_fresh_savings_cny + offload_replay_savings_cny);
+    let offload_savings_cny = round4(offload_fresh_savings_cny + offload_replay_savings_cny);
 
     let ev = GatewayEvent {
         id: req_id,
