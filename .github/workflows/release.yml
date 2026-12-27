@@ -18,6 +18,7 @@ on:
         type: choice
         options:
           - macos-only
+          - windows-only
           - all
       macos_runner:
         description: "macOS runner pool"
@@ -35,6 +36,7 @@ permissions:
 jobs:
   build-macos:
     name: macOS (arm64 + x64)
+    if: github.event_name != 'workflow_dispatch' || inputs.targets != 'windows-only'
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_runner || 'macos-15-intel' }}
 
     steps:
@@ -175,7 +177,7 @@ jobs:
 
   build-windows:
     name: Windows (win-x64)
-    if: github.event_name != 'workflow_dispatch' || inputs.targets == 'all'
+    if: github.event_name != 'workflow_dispatch' || inputs.targets == 'all' || inputs.targets == 'windows-only'
     runs-on: windows-latest
 
     steps:

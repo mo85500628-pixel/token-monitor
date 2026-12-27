@@ -413,6 +413,12 @@ test('4. 前端全模块真实动态加载与全部 12 个视图渲染运行测�
 test('5. tm.exe CLI 全核心子命令端到端验证', () => {
   const tmPath = path.join(root, 'tm.exe');
   assert.ok(fs.existsSync(tmPath), 'tm.exe missing');
+  const cfgPath = path.join(root, 'monitor-config.json');
+  const dataDir = path.join(root, 'data');
+  const snapPath = path.join(dataDir, 'snapshot.json');
+  const createdCfg = !fs.existsSync(cfgPath);
+  const createdDataDir = !fs.existsSync(dataDir);
+  const createdSnap = !fs.existsSync(snapPath);
   const checks = [
     ['--version', '--json'],
     ['status', '--json'],
@@ -425,10 +431,23 @@ test('5. tm.exe CLI 全核心子命令端到端验证', () => {
     ['wrapped', '--period', 'month', '--redact'],
     ['xray', '--json'],
   ];
-  for (const args of checks) {
-    const out = execFileSync(tmPath, args, { encoding: 'utf8', timeout: 15000 });
-    const parsed = JSON.parse(out);
-    assert.ok(parsed && typeof parsed === 'object', `tm ${args.join(' ')} returned invalid JSON`);
+  try {
+    if (createdCfg) {
+      fs.copyFileSync(path.join(root, 'monitor-config.example.json'), cfgPath);
+    }
+    if (createdSnap) {
+      execFileSync(tmPath, ['scan', '--json'], { encoding: 'utf8', timeout: 30000 });
+    }
+    for (const args of checks) {
+      const out = execFileSync(tmPath, args, { encoding: 'utf8', timeout: 15000 });
+      const parsed = JSON.parse(out);
+      assert.ok(parsed && typeof parsed === 'object', `tm ${args.join(' ')} returned invalid JSON`);
+    }
+  } finally {
+    if (createdCfg && fs.existsSync(cfgPath)) fs.rmSync(cfgPath, { force: true });
+    if (createdDataDir && fs.existsSync(dataDir)) {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
   }
 });
 

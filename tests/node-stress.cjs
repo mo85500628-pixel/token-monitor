@@ -53,7 +53,10 @@ test('Node.js 高负载增量压测（68 文件 / 6,681 条记录 + 300 并发�
 
   fs.mkdirSync(path.join(appDir, 'app'), { recursive: true });
   fs.mkdirSync(path.join(appDir, 'data'), { recursive: true });
-  fs.copyFileSync(path.join(root, 'monitor-config.json'), path.join(appDir, 'monitor-config.json'));
+  const cfgSrc = fs.existsSync(path.join(root, 'monitor-config.json'))
+    ? path.join(root, 'monitor-config.json')
+    : path.join(root, 'monitor-config.example.json');
+  fs.copyFileSync(cfgSrc, path.join(appDir, 'monitor-config.json'));
   fs.copyFileSync(path.join(root, 'app', 'monitor-ui.html'), path.join(appDir, 'app', 'monitor-ui.html'));
   fs.writeFileSync(path.join(appDir, 'data', 'heatmap-notes.json'), '{}');
   fs.writeFileSync(path.join(appDir, 'data', 'heatmap-config.json'), '{}');
@@ -237,7 +240,10 @@ test('端口冲突保护：已有实例占口时不得篡改 history.json / snap
   const appDir = path.join(temp, 'app');
   fs.mkdirSync(appDir, { recursive: true });
   fs.mkdirSync(path.join(appDir, 'data'), { recursive: true });
-  fs.copyFileSync(path.join(root, 'monitor-config.json'), path.join(appDir, 'monitor-config.json'));
+  const cfgSrc = fs.existsSync(path.join(root, 'monitor-config.json'))
+    ? path.join(root, 'monitor-config.json')
+    : path.join(root, 'monitor-config.example.json');
+  fs.copyFileSync(cfgSrc, path.join(appDir, 'monitor-config.json'));
   const sentinelHistory = JSON.stringify({ '2026-01-01': { tokens: 12345, requests: 1, costCny: 0.1 } });
   const sentinelSnapshot = JSON.stringify({ sentinel: true });
   fs.writeFileSync(path.join(appDir, 'data', 'history.json'), sentinelHistory);

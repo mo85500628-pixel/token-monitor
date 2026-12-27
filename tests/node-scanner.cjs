@@ -15,7 +15,10 @@ test('Node.js 扫描引擎多来源解析、峰谷计费、半行保护与缓存
 
   const env = { ...process.env, USERPROFILE: home, HOME: home, APPDATA: appdata };
   fs.mkdirSync(path.join(app, 'data'), { recursive: true });
-  fs.copyFileSync(path.join(root, 'monitor-config.json'), path.join(app, 'monitor-config.json'));
+  const cfgSrc = fs.existsSync(path.join(root, 'monitor-config.json'))
+    ? path.join(root, 'monitor-config.json')
+    : path.join(root, 'monitor-config.example.json');
+  fs.copyFileSync(cfgSrc, path.join(app, 'monitor-config.json'));
   fs.writeFileSync(path.join(app, 'data', 'heatmap-notes.json'), '{}');
   fs.writeFileSync(path.join(app, 'data', 'heatmap-config.json'), '{}');
 

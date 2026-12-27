@@ -17,7 +17,10 @@ test('Tauri WebView2 Origin/CORS 握手 + 真实 TCP 300 并发压测', { timeou
 
   fs.mkdirSync(path.join(appDir, 'app'), { recursive: true });
   fs.mkdirSync(path.join(appDir, 'data'), { recursive: true });
-  fs.copyFileSync(path.join(root, 'monitor-config.json'), path.join(appDir, 'monitor-config.json'));
+  const cfgSrc = fs.existsSync(path.join(root, 'monitor-config.json'))
+    ? path.join(root, 'monitor-config.json')
+    : path.join(root, 'monitor-config.example.json');
+  fs.copyFileSync(cfgSrc, path.join(appDir, 'monitor-config.json'));
   fs.copyFileSync(path.join(root, 'app', 'monitor-ui.html'), path.join(appDir, 'app', 'monitor-ui.html'));
   fs.writeFileSync(path.join(appDir, 'data', 'heatmap-notes.json'), '{}');
   fs.writeFileSync(path.join(appDir, 'data', 'heatmap-config.json'), '{}');
