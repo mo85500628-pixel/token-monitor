@@ -331,7 +331,7 @@ test('4. 前端全模块真实动态加载与全部 12 个视图渲染运行测�
             activity: { activeDays: 24, longestStreak: 8, peakDay: '2026-12-02', peakHour: 22, hourly: new Array(24).fill(10), dailySeries: Array.from({ length: 30 }, (_, i) => ({ day: `2026-12-${String((i % 28) + 1).padStart(2, '0')}`, tokens: (i + 1) * 1000 })) },
             highlights: { avgDailyTokens: 50416666, bookCount: 1613.3, coffeeCount: 154, costPerKloc: 10.44 },
             git: { commits: 46, linesAdded: 206173, linesDeleted: 13033 },
-            topModels: [{ model: 'devasil/gpt-6.1-terra', tokens: 341590000, share: 28.2 }, { model: 'gemini-4-neon', tokens: 180000000, share: 14.9 }],
+            topModels: [{ model: 'openai/gpt-5.4', tokens: 341590000, share: 28.2 }, { model: 'gemini-4-neon', tokens: 180000000, share: 14.9 }],
             topProjects: [{ project: 'token-monitor', tokens: 200000000, share: 16.5 }],
             topTools: [{ tool: 'Kimi Code', tokens: 800000000, share: 66.1 }, { tool: 'Antigravity', tokens: 410000000, share: 33.9 }],
           };

@@ -212,14 +212,23 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --release
 
-      - name: Run Node & smoke tests
-        run: npm test
-
       - name: Build tm.exe CLI
         run: cargo build --manifest-path src-tauri/Cargo.toml --release --bin tm --no-default-features
 
       - name: Build TokenMonitor.exe desktop binary
         run: cargo build --manifest-path src-tauri/Cargo.toml --release --bin token-monitor-desktop
+
+      - name: Stage Windows binaries for smoke tests
+        shell: pwsh
+        run: |
+          Copy-Item "src-tauri\target\release\token-monitor-desktop.exe" "TokenMonitor.exe" -Force
+          Copy-Item "src-tauri\target\release\tm.exe" "tm.exe" -Force
+
+      - name: Run Node & smoke tests
+        run: npm test
+
+      - name: Run mock A/B benchmark harness
+        run: node scripts/bench-shield-suite.mjs --mock
 
       - name: Package clean zero-data Windows zip
         shell: pwsh
